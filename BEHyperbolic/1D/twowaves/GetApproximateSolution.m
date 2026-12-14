@@ -12,8 +12,14 @@ function result = GetApproximateSolution(type, x, t, k, a1, a2, a12)
             a1 * a12 * exp(0.3e1 / 0.2e1 * p - q / 0.2e1) + a1 * a12 * (k ^ 2) * exp(0.3e1 / 0.2e1 * p - q / 0.2e1) -...
             a12 ^ 2 * exp(0.3e1 / 0.2e1 * p + q / 0.2e1) + a12 ^ 2 * (k ^ 2) * exp(0.3e1 / 0.2e1 * p + q / 0.2e1)) .^ 2;
     elseif(strcmp(type, 'xt') == 1 || strcmp(type, 'xte') == 1)
-        b = 0;
-        b = .5171304410;
+        % phase shift that centres the collision at t = 0 (u even in t):
+        % with f = C + a1*e^eta1 + a2*e^eta2 + a12*e^(eta1+eta2), e^(2b) = C/a12
+        % (b = 0.5171304410 for c = 0.2862, a1 = a2 = 0.5, a12 = 0.25)
+        C = (4*a1*a2*k^2 - a1*a2)/(-a12 + a12*k^2);
+        if(C/a12 <= 0)
+            error('GetApproximateSolution: C/a12 = %g <= 0, no symmetric phase shift b', C/a12);
+        end
+        b = 0.5*log(C/a12);
         result = -0.2e1 * (a1 * (k ^ 2) * exp((k * x) + sqrt((k ^ 2 * (1 - k ^ 2))) * t + b) + a2 * (k ^ 2) * exp(-(k * x) +...
             sqrt((k ^ 2 * (1 - k ^ 2))) * t + b)) ./ ((0.4e1 * a1 * a2 * (k ^ 2) - a1 * a2) / (-a12 + a12 * k ^ 2) + a1 * exp((k * x) +...
             sqrt((k ^ 2 * (1 - k ^ 2))) * t + b) + a2 * exp(-(k * x) + sqrt((k ^ 2 * (1 - k ^ 2))) * t + b) +...

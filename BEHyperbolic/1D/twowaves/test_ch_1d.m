@@ -4,8 +4,8 @@ clear;clc;
 tic
 x_st =  -40.0;
 x_end = 40.0;
-y_st =  0.0;
-y_end = 0.0;
+y_st =  0.0;   % t = 0 is the collision time (mirror: dU/dt = 0)
+y_end = 10.0;  % the solver needs at least 3 nodes in t
 
 h = 0.2;
 tTau = 0.2;
@@ -23,14 +23,18 @@ btExt = 0.1;
 c = 0.2862; 
 iterMax = 9000000;
 %eps = 1/max(y_end^6,((1-c^2)*x_end^2)^3);
-eps = 5.0e-04;%5.0e-09;
+eps = 1.0e-10; % tolerance on ||G||_inf for Newton (5.0e-04 for the old pseudo-time solvers)
 tau = 1; %getTau(h,x_end,y_end)/500;
 plotResidual  = 1;
 plotBoundary  = 0;
 plotAssympt   = 0;
-type = 'pq';
+type = 'xte'; % sol_ch_1d_v6 solves the x-t equation of GetResidual('xte'); 'pq' is a different equation
 prmtrs = struct('h',{h},'tTau',{tTau},'tau',{tau},'iterMax',{iterMax},'eps',{eps}, 'type', {type}, ...
     'plotResidual',{plotResidual},'plotBoundary',{plotBoundary},'plotAssympt',{plotAssympt},'btExt',{btExt});
+prmtrs.newtonIterMax = 30;
+% hold U at the initial guess on x = +-x_end and t = t_end; a mirror at t_end would
+% reflect the outgoing waves back (use {} for mirrors on all four sides)
+prmtrs.fixedSides = {'x_start', 'x_end', 't_end'};
 
 firstXDerivative = GetFiniteDifferenceCoeff([-1,0,1],1)'/h;
 secondXDerivative = GetFiniteDifferenceCoeff([-1,0,1],2)'/h^2;
@@ -46,12 +50,12 @@ derivative = struct('firstX',{firstXDerivative},'secondX',{secondXDerivative},'f
 k = sqrt(.5 - sqrt(1-4*c^2)/2); % k1 = -.3; k2 = .3; 
 %b1 := 4; b2 := 4;
 a1 = 0.5; a2 = 0.5; a12 = 0.25;
-IC = 1*GetApproximateSolution('pq',X,Y,k,a1,a2,a12);
-figure(1)
+% 'xt': two-soliton in (x,t), exact for al = 3, btExt = 0 (the 'pq' formula is in p,q coordinates)
+IC = 1*GetApproximateSolution('xt',X,Y,k,a1,a2,a12);
+figure(3)
 mesh(x,y,IC');
 xlabel('x');    ylabel('t');
 title('start solution');
-return;
 zeroMatrix = zeros(size(IC));
 
 %[zeroX,zeroY]=GetZeroNodes(x,y);
@@ -88,15 +92,17 @@ figure(2)
 %deltaPhi = XDerivative(Phi, zeroMatrix,derivative.second) + YDerivative(Phi, zeroMatrix,derivative.second);
 crrntResidual = th*GetResidual(type, bt, btExt, c, Phi, al*th, 0, zeroMatrix, derivative);
 mesh(x(3:end-2), y(5:end-4), crrntResidual(3:end-2,5:end-4)');
-title('end resiudal');
-return;
+title('end residual');
+fprintf('max|IC| = %.4f, max|U| = %.4f, max|U - IC| = %.4e\n', ...
+    max(abs(IC(:))), max(abs(Phi(:))), max(abs(Phi(:) - IC(:))));
 figure(5);
-resEnd = ceil(length(tauVector)/10);
-plot(1:resEnd, solutionNorms.residualInfNorm(1:resEnd), 'b', 1:resEnd, solutionNorms.UvsUpInfNorm(1:10:end), 'r' );
-title('residualInfNorm');
-figure(6);
-plot(1:length(thetaVector), thetaVector, 'g' );
-title('theta');
+nIt = length(solutionNorms.UvsUpInfNorm);
+semilogy(0:nIt, solutionNorms.residualInfNorm, 'o-b', 1:nIt, solutionNorms.UvsUpInfNorm, 's-r');
+legend('||G||_\infty', '||dU||_\infty');
+xlabel('Newton iteration');
+title('Newton convergence');
+grid on;
+return;
 %   if(sw_div == 1)
 %         return;
 %   end
