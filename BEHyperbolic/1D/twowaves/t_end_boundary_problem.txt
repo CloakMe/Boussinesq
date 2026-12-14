@@ -1,0 +1,79 @@
+The t_end boundary problem in the two-wave Newton solver
+=========================================================
+
+t_end is the largest time in the grid, the upper time edge of the domain.
+In the default run the grid is x in [-40, 40] and t in [0, 10], so t_end = 10.
+
+
+Why t_end needs a condition at all
+----------------------------------
+The Newton solver (sol_ch_1d_v6.m, python/newton_solver.py) doesn't step
+forward in time. It treats t like a second space coordinate and solves for U
+on the whole x-t rectangle at once. Every grid row needs an equation, so each
+of the four sides needs a boundary condition:
+
+- x = +-40: the waves have decayed to about 0, so holding U there is harmless.
+- t = 0: a mirror, meaning dU/dt = 0. That's correct, because the collision is
+  symmetric in time about t = 0.
+- t = t_end: this is the hard one. There is no natural condition there.
+
+
+What happens with each choice at t_end
+--------------------------------------
+1. Mirror at t_end (dU/dt = 0).
+   This tells the waves to stop at t = 10, which they don't do. Newton found a
+   different solution in which a wave reflects back and forth between the
+   edges. max|U| went from 0.098 to 0.124 and the collision disappeared.
+
+2. U fixed to the initial guess at t_end (the current default).
+   - At btExt = 0 this works. The guess is the exact two-soliton, so the
+     values at t = 10 are correct. Newton changes U by only 3e-5, which is the
+     size of the discretization error.
+   - At btExt > 0 it breaks down. The equation is now the BPE, whose waves
+     have a different shape, speed and position at t = 10 than the
+     good-Boussinesq soliton. The solver is still forced to match the
+     good-Boussinesq values there, so it bends the whole solution, even at the
+     collision, to connect the symmetric state at t = 0 to the wrong state at
+     t = 10.
+   - The evidence: changing t_end from 10 to 16 changes the solution at t = 0
+     by 1e-2 (bt1 = bt2 = 1) or 5e-2 (bt1 = 1.5, bt2 = 0.5). A correct
+     solution shouldn't depend on where you cut the domain.
+
+
+Why the effect is so large: two conditions in time
+--------------------------------------------------
+For a wave-type equation, the state at t = 0 (U and dU/dt) already
+determines the whole future. That is an ordinary initial-value problem.
+Prescribing U at t_end as well over-constrains it. The grid system is still
+square, so Newton finds a solution, but it can be very sensitive to the data.
+
+A simple model shows why. Take one Fourier mode in x with frequency w, so its
+amplitude a(t) satisfies a'' = -w^2 a:
+
+- dU/dt = 0 at t = 0 gives a(t) = A*cos(w*t).
+- Fixing a(t_end) then forces A = a(t_end)/cos(w*t_end).
+- When w*t_end is close to pi/2, 3*pi/2, ..., the cosine is nearly 0, and
+  any error in the t_end data gets hugely amplified. That is a resonance.
+
+Changing btExt changes the frequencies w (they come from
+w^2 = k^2*(1 + k^2/bt)/(1 + btExt*k^2) in scaled variables). So as the
+continuation moves btExt, modes cross these resonances. That is why max|U|
+jumps around (0.08 -> 0.12 -> 0.17) and Newton stalls near btExt = 0.724.
+At btExt = 0 the same resonances exist, but the t_end data are exact, so
+there is almost no error to amplify.
+
+There's a separate issue with the default bt1 = bt2 = 1. At btExt = 1, every
+BPE soliton has the same width (k = 1), so the k = 0.3 waves can't be
+solitons there at all.
+
+
+How it could be fixed
+---------------------
+- Outgoing-wave condition at t_end: instead of prescribing U, require each
+  half of the domain to move outward, u_t +- v*u_x = 0, with v the BPE wave
+  speed. This tells the boundary which way the waves go without fixing their
+  exact shape.
+- Better t_end data: compute U at t_end with the time-stepping BPE solvers in
+  onewave, starting from the collision.
+- Small btExt only: keep the current setup but trust it only where the
+  good-Boussinesq data are close to right.
