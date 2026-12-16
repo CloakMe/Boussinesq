@@ -1,0 +1,291 @@
+
+
+The document is mostly sound, but it has gaps: four new files are missing from the file table, the least-squares test has no run example, a section repeats the refinement check, the δ value at btExt = 0.05 appears as several different numbers, and the conclusion overstates what is really strong numerical evidence. I'm fixing those now. · summary
+
+● Update(twowaves\python\README.md)
+Added 6 lines, removed 1 line
+| `continuation.py` | `bt_ext_continuation`: follow the solution in btExt (e.g. 0 → 1) |
+| `run_ch_1d.py` | driver, counterpart of `test_ch_1d.m` (`--help` for options) |
+| `test_newton.py` | self-checks (`python test_newton.py` or `pytest`) |
+| `pq_solver.py` | `BoussinesqPQNewtonSolver`: the same equation in p = x - v t, q = x + v t; `bpe_soli
+ton`, `solve_consistent_phase` |
+| `run_pq.py` | driver for the pq solver (`--help` for options) |
+| `localized_ls.py` | `localized_least_squares`: residual-floor test, does a localized two-soliton exis
+t? |
+| `test_pq.py` | self-checks of the pq solver and of the least-squares test |
+
+Requirements: `numpy`, `scipy`, plus `matplotlib` for plots.
+Requirements: `numpy`, `scipy`, plus `matplotlib` for plots, `pytest` for the tests
+(`py -3.14 -m pip install --user numpy scipy matplotlib pytest`; tests: `py -3.14 -m pytest`).
+
+## Boundaries
+- `fixed_sides=()` (MATLAB v6 behaviour): mirror reflection on all four sides. The system then has one
+
+
+Added 12 lines, removed 6 lines
+  value 1e-4..1e-3 with soliton sides, 1e-6..1e-9 with mirrors), from resonances of the closed domain;
+ the
+  worst mode sits at the collision. An absorbing layer, sigma*sign(t)*d/dt(U - B), did not improve it
+and was removed.
+
+Refinement check at btExt = 0.05 (soliton sides, delta solved for), L = 40/50/60, h = 0.4 and 0.2:
+- btExt = 0: changing L or h changes U by at most 6e-6, and delta = 0.5866 for every run.
+- btExt = 0.05: changing L changes U by 1e-4..3.5e-4, and so does changing h (1.5e-4..3.2e-4). The L-d
+ifferences
+  have a different shape at the two steps (correlation -0.4..+0.1), so this part is not converged: it
+is an
+  amplified near-null mode of the Jacobian, not a resolved radiation field. delta = 0.570..0.578 (all
+runs),
+  clearly below the good-Boussinesq 0.5866. L = 70, h = 0.4 did not converge.
+Refinement check of Newton on the whole box, btExt = 0.05 (soliton sides, delta solved for), L = 40/50
+/60/70,
+h = 0.4 and 0.2:
+- btExt = 0 (control): changing L or h changes U by at most 6e-6, and delta = 0.5866 for every run.
+- btExt = 0.05, changing L (h = 0.4): differences 1e-4..1.9e-4 that do not shrink with L. They oscilla
+te in sign
+  (18-26 sign changes along x at t = 0 and along t at x = 0), fill the box and peak at the collision.
+  The value at the collision goes back and forth with L (-0.097786, -0.097950, -0.097805). L = 70 jump
+ed to
+  another solution (delta 1.107, max|U| 0.1035), close to a resonance of the box.
+- btExt = 0.05, changing h: halving h changes U by 1.5e-4..3.2e-4, as much as changing L (it should be
+ 16x
+  smaller than the h = 0.4 error, as at btExt = 0). The L-differences have a different shape at the tw
+o steps
+  (correlation -0.4..+0.1), so this part is not converged: it is an amplified near-null mode of the Ja
+cobian,
+  not a resolved radiation field. Newton's solution is reliable to ~3e-4, not below.
+- delta = 0.570..0.578 in all runs, clearly below the good-Boussinesq 0.5866.
+
+### Does a localized two-soliton exist at btExt = 0.05? Residual-floor test (`localized_ls.py`)
+Newton on the whole box cannot answer this: the Jacobian has near-null modes of the closed domain, and
+
+● Update(twowaves\python\README.md)
+Added 8 lines, removed 1 line
+- If a localized solution exists, the minimum residual falls exponentially with R (the correction w de
+cays like
+  exp(-2 s r) along the soliton tracks, rate 0.3, from the other wave's tail). If it does not, it leve
+ls off.
+
+Results, min ||G||_2 (delta at the minimum):
+Usage:
+
+    from pq_solver import BoussinesqPQNewtonSolver
+    from localized_ls import localized_least_squares
+    s = BoussinesqPQNewtonSolver(201, 0.4, v, 1, 1, 3, 0.05, accuracy=4, boundary="soliton")  # L = 40
+    r = localized_least_squares(s, R=30, delta0=0.5866)    # r.res_l2, r.delta, r.U
+
+Results (k = 0.3, v = 0.954, 4th order), min ||G||_2 (delta at the minimum):
+
+| R | btExt = 0 (control) | btExt = 0.05, L = 40/50/60, h = 0.4 | btExt = 0.05, h = 0.2 |
+|---|---|---|---|
+| 10 | 2.0e-3 | 2.0e-3 | |
+
+● Update(twowaves\python\README.md)
+Added 6 lines, removed 10 lines
+- At R = 40, 97% of the btExt = 0.05 residual is inside the support, largest at the collision (x = -4.
+4, t = 0),
+  not at the edge. No localized correction satisfies the equation at the collision; what would be need
+ed
+  does not decay with distance (radiation), and allowing larger R helps only algebraically.
+- Conclusion: at btExt = 0.05 there is no exact localized, time-symmetric two-soliton. There is a two-
+soliton
+  that satisfies the equation up to a residual of ~1e-5 (against 4e-3 for the plain superposition B),
+with
+  delta = 0.5692 (phase shift 1.138, good Boussinesq 1.173).
+
+### Earlier checks with Newton on the whole box, btExt = 0.05
+- L = 40, 50, 60, h = 0.4: differences 1e-4..1.9e-4 that do not shrink with L, oscillate in sign (18-2
+6 sign
+  changes along x and t) and fill the box; L = 70 jumped to another solution (max|U| 0.1035).
+- h = 0.2: the change from h is as large as from L, and the shape of the L-differences changes with h,
+ so that
+  Newton component is an amplified box mode, not a resolved field. Newton's result is reliable to ~3e-
+4; the
+  least-squares test above is what resolves the question.
+- Conclusion (numerical evidence, not a proof): at btExt = 0.05 there is no exact localized, time-symm
+etric
+  two-soliton; the collision radiates. There is a two-soliton that satisfies the equation up to a resi
+dual of
+  ~1e-5 (against 4e-3 for the plain superposition B), with delta = 0.5692 (phase shift 1.138, good Bou
+ssinesq
+  1.173). Only btExt = 0.05 was tested.
+- A time-stepping run from this solution at t = 0 (U_t = 0) with the onewave BPE solvers would measure
+ the
+  radiation directly; not done yet.
+
+
+# Two-wave Newton solver (Python)
+
+Python version of `../sol_ch_1d_v6.m`. It solves the stationary (x, t) problem
+
+    bt*Utt - bt*Uxx - btExt*bt*Uxxtt + Uxxxx - theta*al*bt*(U^2)xx = 0
+
+on a grid, with Newton's method, an exact sparse Jacobian and a backtracking line search.
+The discrete operator is the same as `GetResidual('xte', ...)`.
+
+| file | contents |
+|---|---|
+| `newton_solver.py` | `BoussinesqNewtonSolver` (operators, residual, Jacobian, `solve`) |
+| `fd_operators.py` | finite-difference coefficients, mirror (even) band matrices, `residual_xte` |
+| `approximate_solution.py` | port of `GetApproximateSolution.m` (initial guesses `'xt'`, `'pq'`) |
+| `continuation.py` | `bt_ext_continuation`: follow the solution in btExt (e.g. 0 → 1) |
+| `run_ch_1d.py` | driver, counterpart of `test_ch_1d.m` (`--help` for options) |
+| `test_newton.py` | self-checks (`python test_newton.py` or `pytest`) |
+| `pq_solver.py` | `BoussinesqPQNewtonSolver`: the same equation in p = x - v t, q = x + v t; `bpe_soli
+ton`, `solve_consistent_phase` |
+| `run_pq.py` | driver for the pq solver (`--help` for options) |
+| `localized_ls.py` | `localized_least_squares`: residual-floor test, does a localized two-soliton exis
+t? |
+| `test_pq.py` | self-checks of the pq solver and of the least-squares test |
+
+Requirements: `numpy`, `scipy`, plus `matplotlib` for plots, `pytest` for the tests
+(`py -3.14 -m pip install --user numpy scipy matplotlib pytest`; tests: `py -3.14 -m pytest`).
+
+## Boundaries
+- `fixed_sides=()` (MATLAB v6 behaviour): mirror reflection on all four sides. The system then has one
+  redundant equation, so a single node `(x_end, t_0)` is held at its initial value.
+- `fixed_sides=("x_start", "x_end", "t_end")` (driver default): U is held at the initial guess on those
+  sides, and the mirror at `t = 0` gives du/dt = 0 at the collision time. With a mirror at `t_end`,
+  outgoing waves are reflected back, and Newton converges to a different solution with a
+  reflected wave.
+
+## Continuation in btExt (`continuation.py`)
+`bt_ext_continuation(solver, U0, bt_from=0, bt_to=1)` starts at btExt = 0 (good Boussinesq, where the
+`'xt'` two-soliton is exact) and steps btExt up to the target. Each step starts from a secant
+prediction. The step is halved when Newton fails and grown ×1.5 when Newton needs ≤ 3 iterations.
+The fixed boundary nodes keep the btExt = 0 guess values. Driver: `--continuation --bt-ext 1`.
+
+The initial guess for `--guess xt` is scaled to the exact good-Boussinesq two-soliton for any
+… +146 lines
+(files that changed while this command ran, by the command or by another process; a convenience view, not a review or audit of the command)
+
+Not fully at first; they are now. I fixed these five gaps in README.md:
+
+1. New files listed: pq_solver.py, run_pq.py, localized_ls.py and test_pq.py are now in the file table at the top. The requirements line now includes the install command you used and how to run the tests.
+2. Usage example for the least-squares test, since it has no driver script. I ran it as written: it reproduces the table value (residual 1.82e-5, δ = 0.5687 at R = 30).
+3. No more duplicated section: the two paragraphs on the Newton refinement checks are merged into one. It now also has the details that were only in my answers: the collision value going back and forth with L, the L = 70 run jumping to another solution, and that halving h should have given a 16× smaller change.
+4. δ values reconciled: it now says which to trust. The Newton runs give 0.570–0.578, and the least-squares value 0.5692 is the better one.
+5. Softer conclusion: marked as numerical evidence, not a proof, and tested only at btExt = 0.05. The time-stepping check is listed as not done yet.
+
+The README already covered your question on how the boundary conditions handle the decay to zero, and why the corner anchor is needed.
+
+I left two things out because they aren't about the code: the py launcher explanation, and the pip.ini setting that blocked installs.
+
+Cogitated for 52s · done Monday 9:59 PM
+
+> run the time-stepping check
+
+● (twowaves\python\bpe_timestep.py)
+Wrote 73 lines to twowaves\python\bpe_timestep.py
+"""Time-stepping check of the two-soliton collision (Fourier pseudospectral + RK4).
+
+The same equation as the Newton solvers, written as an evolution equation:
+
+    (1 - btExt d2/dx2) Utt = d2/dx2 [ U - Uxx/bt + (gamma/bt) U^2 ],   gamma = theta*al*bt,
+
+in Fourier space, with  w^2(k) = k^2 (1 + k^2/bt) / (1 + btExt k^2):
+
+    U^'' = -w^2 U^ - (gamma/bt) k^2 FFT(U^2) / (1 + btExt k^2).
+… +64 lines
+
+Now the check script. It also propagates a single BPE soliton alone, to measure the scheme's own error.
+
+
+
+The control run comes out clean at the noise floor, while btExt = 0.05 leaves a small deviation that hugs each soliton's edge. I'm running to t = 400 on a domain twice as large and tracking that deviation in each soliton's frame to see whether it separates. · summary
+
+
+
+The packet is a collision effect, not an artefact of the starting data: 
+both least-squares starts give the same packet, while the Newton and unadapted starts radiate more. 
+I'm adding the stepper to the file table, writing a quick test for it, and recording the results in the README next. 
+
+# Two-wave Newton solver (Python)
+
+Python version of `../sol_ch_1d_v6.m`. It solves the stationary (x, t) problem
+
+    bt*Utt - bt*Uxx - btExt*bt*Uxxtt + Uxxxx - theta*al*bt*(U^2)xx = 0
+
+on a grid, with Newton's method, an exact sparse Jacobian and a backtracking line search.
+The discrete operator is the same as `GetResidual('xte', ...)`.
+
+| file | contents |
+|---|---|
+| `newton_solver.py` | `BoussinesqNewtonSolver` (operators, residual, Jacobian, `solve`) |
+| `fd_operators.py` | finite-difference coefficients, mirror (even) band matrices, `residual_xte` |
+| `approximate_solution.py` | port of `GetApproximateSolution.m` (initial guesses `'xt'`, `'pq'`) |
+| `continuation.py` | `bt_ext_continuation`: follow the solution in btExt (e.g. 0 → 1) |
+| `run_ch_1d.py` | driver, counterpart of `test_ch_1d.m` (`--help` for options) |
+| `test_newton.py` | self-checks (`python test_newton.py` or `pytest`) |
+| `pq_solver.py` | `BoussinesqPQNewtonSolver`: the same equation in p = x - v t, q = x + v t; `bpe_sol
+iton`, `solve_consistent_phase` |
+| `run_pq.py` | driver for the pq solver (`--help` for options) |
+| `localized_ls.py` | `localized_least_squares`: residual-floor test, does a localized two-soliton exi
+st? |
+| `test_pq.py` | self-checks of the pq solver and of the least-squares test |
+
+
+
+## Boundaries
+- `fixed_sides=()` (MATLAB v6 behaviour): mirror reflection on all four sides. The system then has one
+  redundant equation, so a single node `(x_end, t_0)` is held at its initial value.
+- `fixed_sides=("x_start", "x_end", "t_end")` (driver default): U is held at the initial guess on thos
+e
+  sides, and the mirror at `t = 0` gives du/dt = 0 at the collision time. With a mirror at `t_end`,
+  outgoing waves are reflected back, and Newton converges to a different solution with a
+  reflected wave.
+
+## Continuation in btExt (`continuation.py`)
+`bt_ext_continuation(solver, U0, bt_from=0, bt_to=1)` starts at btExt = 0 (good Boussinesq, where the
+`'xt'` two-soliton is exact) and steps btExt up to the target. Each step starts from a secant
+prediction. The step is halved when Newton fails and grown ×1.5 when Newton needs ≤ 3 iterations.
+The fixed boundary nodes keep the btExt = 0 guess values. Driver: `--continuation --bt-ext 1`.
+
+
+
+A bug in the stepper: sponge=0 divides by zero when building the damping profile. Fixing it:
+
+● Update(twowaves\python\bpe_timestep.py)
+Added 5 lines, removed 2 lines
+        self.den = 1.0 + bt_ext * k2
+        self.w2 = k2 * (1.0 + k2 / bt) / self.den
+        self.cnl = -(gamma / bt) * k2 / self.den
+        d = np.clip((np.abs(self.x) - (X - sponge)) / sponge, 0.0, None)
+        self.sigma = sigma * d**2
+        if sponge > 0:
+            d = np.clip((np.abs(self.x) - (X - sponge)) / sponge, 0.0, None)
+            self.sigma = sigma * d**2
+        else:                                       # no damping layer
+            self.sigma = np.zeros(N)
+        self.N = N
+
+    def _rhs(self, Uh, Vh):
+
+● Bash(cd "D:/workspaces/Boussinesq/Boussinesq/BEHyperbolic/1D/twowaves/python" && py -3.14 -m pytest -q -p no:cacheprovider test_pq.py test_newton.py 2>&1 | tail -2)
+.................                                                        [100%]
+17 passed in 10.96s
+1 file changed (binary, mode only, too large, or hidden by a rule or hook)
+twowaves\python\__pycache__\bpe_timestep.cpython-314.pyc
+
+Time stepping confirms the residual-floor test: at btExt = 0.05 the head-on collision gives off a small wave packet, so there is no exact decaying two-soliton.
+
+MATLAB and Octave aren't installed here, so I couldn't use your onewave solvers. I wrote a small Python time stepper for the same equation instead, bpe_timestep.py.
+- Method: Fourier differences in x and RK4 in time, on a domain 1,640 units long, with a damping layer at the ends so fast waves don't wrap around.
+- Accuracy: a single BPE soliton travels to t = 120 with an error of 5e-13.
+- Start: t = 0 is the moment of collision. U(x, 0) is taken from the least-squares solution and U_t = 0, then the solution runs to t = 400. A BPE soliton is fitted to each outgoing wave and I look at what is left.
+
+Results:
+- Control (btExt = 0): the outgoing waves are exact solitons, with the right speed to 6e-7 and the exact phase shift −0.5866. Everything left over is 1e-8 to 1e-7, the noise level of the procedure.
+- btExt = 0.05: a dispersive wave packet runs ahead of each soliton.
+  - It moves away steadily: 15, 21, 29, 36 and 43 units ahead at t = 50, 100, 200, 300 and 400. That is a speed of about 1.03, the group velocity of long BPE waves.
+  - Its amplitude is 8e-6 at t = 100 and falls roughly like t^(−1/3), as a spreading packet should. That's about 2e-4 of the soliton amplitude.
+  - Each soliton sheds its distortion into the packet: the deviation in its core drops from 6e-6 to 5e-7. Behind the solitons nothing is left.
+- The packet comes from the collision, not the starting data. Two different least-squares starts (R = 30 and R = 40) give the same packet to within 5%, at the same positions. Starting from the whole-box Newton solution gives 5–8× more radiation (its box artefact), and starting from the plain good-Boussinesq two-soliton gives 100× more.
+- Not resolved: whether the solitons lose amplitude. The fitted speed changes by less than 6e-6, and the sign differs between starts, so any change is below |ΔA/A| ≈ 2e-4.
+
+Overall: at btExt = 0.05 the collision radiates about 1e-5 in amplitude. This agrees with the residual-floor test, and the least-squares solution is the cleanest starting 
+state found: it emits only this unavoidable radiation.
+
+The README has a new section with these numbers, and the file table lists bpe_timestep.py. I added a test that a soliton is carried exactly; it caught a bug when there is no damping layer, which is fixed (the runs above all used one). All 17 tests pass. Nothing is committed. The probe scripts and saved runs are only in the scratchpad.
+
+
