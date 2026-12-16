@@ -1,0 +1,134 @@
+"""Self-checks for the (p, q) solver. Run:  python test_pq.py   (or pytest)."""
+import numpy as np
+
+from pq_solver import (BoussinesqPQNewtonSolver, bpe_soliton, fit_wave_centre, solve_consistent_phase,
+                       two_soliton_pq)
+
+RNG = np.random.default_rng(2)
+K = 0.3
+V = np.sqrt(1 - K**2)
+AL, BT = 3.0, 1.0
+GAMMA = AL * BT
+
+
+def _solver(n=21, h=0.7, bt_ext=0.3, accuracy=2, symmetric=True):
+    return BoussinesqPQNewtonSolver(n, h, V, 1.0, 1.0, AL, bt_ext, accuracy=accuracy, symmetric=symmetric)
+
+
+def test_operator_matches_xt_equation_on_plane_wave():
+    """U = cos(kx x + w t) written in p, q; the x-t residual is known exactly:
+    G = (-bt w^2 + bt kx^2 - btExt bt kx^2 w^2 + kx^4) cos(th) + 2 gamma kx^2 cos(2 th).
+    Checked away from the sides (mirror conditions do not hold for a plane wave)."""
+    kx, w, bt_ext = 0.4, 0.3, 0.3
+    errs = []
+    for accuracy in (2, 4):
+        for n, h in ((81, 0.4), (161, 0.2)):
+            s = BoussinesqPQNewtonSolver(n, h, V, 1.0, 1.0, AL, bt_ext, accuracy=accuracy, symmetric=False)
+            P, Q = np.meshgrid(s.p, s.p, indexing="ij")
+            th = kx * (P + Q) / 2 + w * (Q - P) / (2 * V)
+            G = ((-BT * w**2 + BT * kx**2 - bt_ext * BT * kx**2 * w**2 + kx**4) * np.cos(th)
+                 + 2 * GAMMA * kx**2 * np.cos(2 * th))
+            m = 4 * (n // 81)
+            errs.append(np.abs(s.residual(np.cos(th)) - G)[m:-m, m:-m].max())
+    assert 3.5 < errs[0] / errs[1] < 4.5       # second order
+    assert 14 < errs[2] / errs[3] < 18         # fourth order
+    assert errs[3] < 1e-4
+
+
+def test_bpe_soliton_solves_the_equation():
+    """A single wave U(p) = S(p) gives G = O(h^4) (4th-order differences), for every btExt.
+    Interior only: near p = +-L the mirror meets the soliton tail, an O(tail/h^3) error."""
+    for bt_ext in (0.0, 0.5, 1.0):
+        errs = []
+        for n, h in ((101, 0.8), (201, 0.4)):                  # L = 40
+            s = BoussinesqPQNewtonSolver(n, h, V, 1.0, 1.0, AL, bt_ext, accuracy=4)
+            P, _ = np.meshgrid(s.p, s.p, indexing="ij")
+            m = n // 10
+            errs.append(np.abs(s.residual(bpe_soliton(P, V, BT, bt_ext, GAMMA)))[m:-m].max())
+        assert errs[0] / errs[1] > 6, (bt_ext, errs)     # 16 asymptotically; 7.4 at btExt = 1 (s*h = 0.4)
+
+
+def test_operator_commutes_with_symmetries():
+    s = _solver()
+    U = RNG.standard_normal((s.n, s.n))
+    G = s.residual(U)
+    assert np.allclose(s.residual(U.T), G.T)                          # t -> -t
+    assert np.allclose(s.residual(U[::-1, ::-1].T), G[::-1, ::-1].T)  # x -> -x
+    Us = s.symmetrize(U)
+    assert np.allclose(Us, Us.T) and np.allclose(Us, Us[::-1, ::-1].T)
+
+
+def test_jacobian_against_finite_differences():
+    s = _solver()
+    u = RNG.standard_normal(s.N)
+    w = RNG.standard_normal(s.N)
+    e = 1e-6
+    fd = (s.residual_vec(u + e * w) - s.residual_vec(u - e * w)) / (2 * e)
+    Jw = s.jacobian(u) @ w
+    assert np.abs(fd - Jw).max() < 1e-7 * np.abs(Jw).max()
+
+
+def test_soliton_boundary_finds_the_phase_shift_at_bt_ext_0():
+    """boundary='soliton', starting from a wrong phase shift (delta = 0.3): the secant on delta
+    recovers the exact good-Boussinesq value 0.5867 and the exact two-soliton."""
+    s = BoussinesqPQNewtonSolver(161, 0.5, V, 1.0, 1.0, AL, 0.0, accuracy=4, boundary="soliton", delta=0.3)
+    P, Q = np.meshgrid(s.p, s.p, indexing="ij")
+    U0 = two_soliton_pq(P, Q, V, BT, GAMMA)
+    r, delta, _ = solve_consistent_phase(s, U0, verbose=False, eps=1e-11)
+    assert r.converged
+    exact = -fit_wave_centre(s.p, U0[:, -1], V, BT, 0.0, GAMMA)[0]
+    assert abs(delta - exact) < 1e-3
+    assert np.abs(r.U - U0).max() < 1e-3 * np.abs(U0).max()
+
+
+def test_newton_reproduces_two_soliton_at_bt_ext_0():
+    """btExt = 0, boundary='mirror': no boundary data at all (only the corner anchor), and Newton stays at the
+    exact two-soliton up to the discretisation error; the side profiles are BPE solitons."""
+    s = BoussinesqPQNewtonSolver(161, 0.5, V, 1.0, 1.0, AL, 0.0, accuracy=4)
+    P, Q = np.meshgrid(s.p, s.p, indexing="ij")
+    U0 = two_soliton_pq(P, Q, V, BT, GAMMA)
+    r = s.solve(U0, eps=1e-11, verbose=False)
+    assert r.converged
+    assert np.abs(r.U - U0).max() < 1e-2 * np.abs(U0).max()
+    c_minus, dev = fit_wave_centre(s.p, r.U[:, 0], V, BT, 0.0, GAMMA)
+    c_plus, _ = fit_wave_centre(s.p, r.U[:, -1], V, BT, 0.0, GAMMA)
+    assert dev < 1e-2 * np.abs(U0).max()
+    assert np.isclose(c_plus, -c_minus, atol=1e-8)        # by symmetry
+    e_minus, _ = fit_wave_centre(s.p, U0[:, 0], V, BT, 0.0, GAMMA)
+    assert abs(c_minus - e_minus) < 0.05                  # exact shift is 2*0.5867
+
+
+
+def test_localized_least_squares_control_at_bt_ext_0():
+    """btExt = 0 (an exact localized two-soliton exists): the least-squares residual falls
+    exponentially with the support radius R, and delta tends to the exact value."""
+    from localized_ls import localized_least_squares
+    s = BoussinesqPQNewtonSolver(101, 0.8, V, 1.0, 1.0, AL, 0.0, accuracy=4, boundary="soliton", delta=0.5)
+    r = [localized_least_squares(s, R, 0.5, rtol=1e-9) for R in (10, 20, 30)]
+    assert r[0].res_l2 > 5 * r[1].res_l2 > 25 * r[2].res_l2
+    assert abs(r[2].delta - 0.5866) < 5e-3
+
+
+def test_time_stepper_moves_a_bpe_soliton_exactly():
+    from bpe_timestep import BPETimeStepper, fit_soliton
+    for bt_ext in (0.0, 0.5):
+        st = BPETimeStepper(204.8, 1024, BT, bt_ext, GAMMA, sponge=0.0)
+        U0 = bpe_soliton(st.x, V, BT, bt_ext, GAMMA)
+        Ut0 = -V * np.fft.irfft(1j * st.k * np.fft.rfft(U0), st.N)
+        U = st.run(U0, Ut0, 20.0, 0.01, (20.0,))[20.0]
+        assert np.abs(U - bpe_soliton(st.x - 20 * V, V, BT, bt_ext, GAMMA)).max() < 1e-10
+        v_fit, c_fit, _ = fit_soliton(st.x, U, 20 * V, BT, bt_ext, GAMMA)
+        assert abs(v_fit - V) < 1e-8 and abs(c_fit - 20 * V) < 1e-6
+
+if __name__ == "__main__":
+    import sys
+    failed = 0
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            try:
+                fn()
+                print(f"PASS {name}")
+            except Exception as exc:                    # noqa: BLE001
+                failed += 1
+                print(f"FAIL {name}: {exc!r}")
+    sys.exit(1 if failed else 0)

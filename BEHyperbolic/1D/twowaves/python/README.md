@@ -15,8 +15,14 @@ The discrete operator is the same as `GetResidual('xte', ...)`.
 | `continuation.py` | `bt_ext_continuation`: follow the solution in btExt (e.g. 0 → 1) |
 | `run_ch_1d.py` | driver, counterpart of `test_ch_1d.m` (`--help` for options) |
 | `test_newton.py` | self-checks (`python test_newton.py` or `pytest`) |
+| `pq_solver.py` | `BoussinesqPQNewtonSolver`: the same equation in p = x - v t, q = x + v t; `bpe_soliton`, `solve_consistent_phase` |
+| `run_pq.py` | driver for the pq solver (`--help` for options) |
+| `localized_ls.py` | `localized_least_squares`: residual-floor test, does a localized two-soliton exist? |
+| `bpe_timestep.py` | `BPETimeStepper`: Fourier pseudospectral + RK4 time stepping of the same equation; `fit_soliton` |
+| `test_pq.py` | self-checks of the pq solver and of the least-squares test and the time stepper |
 
-Requirements: `numpy`, `scipy`, plus `matplotlib` for plots.
+Requirements: `numpy`, `scipy`, plus `matplotlib` for plots, `pytest` for the tests
+(`py -3.14 -m pip install --user numpy scipy matplotlib pytest`; tests: `py -3.14 -m pytest`).
 
 ## Boundaries
 - `fixed_sides=()` (MATLAB v6 behaviour): mirror reflection on all four sides. The system then has one
@@ -49,3 +55,125 @@ Caveats (measured on the default grid, x in [-40,40], t in [0,10], h = tau = 0.2
 ## Example
     python run_ch_1d.py --bt-ext 0.1 --eps 1e-10
     python run_ch_1d.py --fixed --no-plot        # mirrors everywhere, as in sol_ch_1d_v6.m
+
+## Characteristic coordinates p = x - v t, q = x + v t (`pq_solver.py`, `run_pq.py`, `test_pq.py`)
+The same equation on the square p, q in [-L, L], covering t from -L/v to L/v, with no t_end side.
+Each side is far from one of the two waves, so U there is a single wave, U(p, +-L) = S(p -+ delta),
+and not zero; U decays to 0 only towards the corners. S, the BPE soliton of speed v, is known
+exactly (`bpe_soliton`): amplitude -1.5 bt (1 - v^2)/gamma, width^2 = bt (1 - v^2)/(4 (1 - btExt bt v^2)).
+Symmetry in t and x is imposed (one unknown per orbit), so the collision cannot shift.
+
+Boundary choices (`--boundary`):
+- `soliton` (default): U = S(p + delta sign q) + S(q + delta sign p) on all four sides; this also gives
+  the decay at the corners. For btExt > 0 the half phase shift delta is unknown: `--consistent-phase`
+  (`solve_consistent_phase`) fits it from the solution 5 units inside the side and re-solves (secant, 3-4 solves).
+- `mirror`: dU/dn = 0 on the sides, plus one corner held at the soliton tails (about 0). Without that anchor
+  the background level drifts (constant + soliton is also a solution).
+
+    python run_pq.py --bt-ext 0.1 --continuation --consistent-phase
+
+Measured (k = 0.3, v = 0.954, h = 0.4, 4th order), |U(L=40) - U(L=50)|:
+
+| btExt | soliton, consistent delta | soliton, delta fixed | mirror | xt, t_end 10 vs 16 |
+|---|---|---|---|---|
+| 0    | 2.8e-6 | 2.1e-6 | 1.3e-4 | 5.3e-5 |
+| 0.02 | | 7.7e-4 | 7.9e-3 | 3.7e-4 |
+| 0.05 | 1.9e-4 | 7.1e-4 | fails at L=50 | 2.5e-3 (0.04) |
+
+- btExt = 0: exact two-soliton reproduced; starting from a wrong delta, the exact phase shift (2*0.5867) is found.
+- Phase shift found: delta = 0.587, 0.571, 0.558 at btExt = 0, 0.05, 0.10 (L = 40 and 50 agree to 1e-3; at
+  0.05 all Newton runs give 0.570..0.578, the least-squares test below gives 0.5692, the better value).
+- Limit: continuation stalls at btExt = 0.15 (L = 40) / 0.1 (L = 50), with consistent delta; 0.3 / 0.8 with
+  delta fixed, but then the result depends on L at 1e-3. The Jacobian is near singular (smallest singular
+  value 1e-4..1e-3 with soliton sides, 1e-6..1e-9 with mirrors), from resonances of the closed domain; the
+  worst mode sits at the collision. An absorbing layer, sigma*sign(t)*d/dt(U - B), did not improve it and was removed.
+
+Refinement check of Newton on the whole box, btExt = 0.05 (soliton sides, delta solved for), L = 40/50/60/70,
+h = 0.4 and 0.2:
+- btExt = 0 (control): changing L or h changes U by at most 6e-6, and delta = 0.5866 for every run.
+- btExt = 0.05, changing L (h = 0.4): differences 1e-4..1.9e-4 that do not shrink with L. They oscillate in sign
+  (18-26 sign changes along x at t = 0 and along t at x = 0), fill the box and peak at the collision.
+  The value at the collision goes back and forth with L (-0.097786, -0.097950, -0.097805). L = 70 jumped to
+  another solution (delta 1.107, max|U| 0.1035), close to a resonance of the box.
+- btExt = 0.05, changing h: halving h changes U by 1.5e-4..3.2e-4, as much as changing L (it should be 16x
+  smaller than the h = 0.4 error, as at btExt = 0). The L-differences have a different shape at the two steps
+  (correlation -0.4..+0.1), so this part is not converged: it is an amplified near-null mode of the Jacobian,
+  not a resolved radiation field. Newton's solution is reliable to ~3e-4, not below.
+- delta = 0.570..0.578 in all runs, clearly below the good-Boussinesq 0.5866.
+
+### Does a localized two-soliton exist at btExt = 0.05? Residual-floor test (`localized_ls.py`)
+Newton on the whole box cannot answer this: the Jacobian has near-null modes of the closed domain, and
+below ~3e-4 the solution changes with L and h. `localized_least_squares` changes the question so those modes
+are not available:
+
+    U = B(delta) + w,  B = S(p + delta tanh(s q)) + S(q + delta tanh(s p)),  w = 0 outside max(|p|,|q|) <= R,
+    minimise ||G(U)||_2 (h * l2 over the square) over w and delta.
+
+- More equations than unknowns (Gauss-Newton least squares), well conditioned: a box mode fills the whole box
+  and w cannot follow it outside R.
+- Equations within 3 nodes of the sides are left out: the mirrored ghost values there do not match the
+  soliton tails (a 4e-5 boundary artefact that is not part of the PDE).
+- The phase in B changes smoothly (tanh(s q), s = width parameter). With sign(q), the phase jumps on q = 0 also
+  far out on the soliton tails, where w = 0; those tiny jumps dominated the residual and pulled delta to 0.
+- If a localized solution exists, the minimum residual falls exponentially with R (the correction w decays like
+  exp(-2 s r) along the soliton tracks, rate 0.3, from the other wave's tail). If it does not, it levels off.
+
+Usage:
+
+    from pq_solver import BoussinesqPQNewtonSolver
+    from localized_ls import localized_least_squares
+    v = (1 - 0.3**2) ** 0.5                                   # k = 0.3
+    s = BoussinesqPQNewtonSolver(201, 0.4, v, 1, 1, 3, 0.05, accuracy=4, boundary="soliton")  # L = 40
+    r = localized_least_squares(s, R=30, delta0=0.5866)    # r.res_l2, r.delta, r.U
+
+Results (k = 0.3, v = 0.954, 4th order), min ||G||_2 (delta at the minimum):
+
+| R | btExt = 0 (control) | btExt = 0.05, L = 40/50/60, h = 0.4 | btExt = 0.05, h = 0.2 |
+|---|---|---|---|
+| 10 | 2.0e-3 | 2.0e-3 | |
+| 20 | 1.4e-4 | 1.2e-4 | |
+| 25 | 3.2e-5 | 3.5e-5 | 3.7e-5 |
+| 30 | 6.7e-6 | 1.82e-5 (0.5687) | 1.90e-5 |
+| 35 | 1.6e-6 (0.5866) | 1.56e-5 (0.5690) | 1.60e-5 |
+| 40 | 7.7e-7 | 1.43e-5 | |
+| 45 | 6.2e-7 | 1.34e-5 | |
+| 50 | 5.1e-7 (0.58666) | 1.26e-5 (0.5692) | |
+
+- Control: exponential decay (about 4.5x per 5 units of R) to ~5e-7; delta -> 0.5866, the exact value.
+  The remaining residual sits at the edge of the support and outside it, on the soliton tracks (truncation).
+- btExt = 0.05: same decay up to R = 25, then a floor of 1.3e-5..1.8e-5 that falls only slowly (about R^-0.7),
+  25x above the control at R = 50. The floor is the same for L = 40, 50, 60 (to 3 digits) and for h = 0.4
+  and 0.2 (within 4%), so it belongs to the equation, not to the box or the grid.
+- At R = 40, 97% of the btExt = 0.05 residual is inside the support, largest at the collision (x = -4.4, t = 0),
+  not at the edge. No localized correction satisfies the equation at the collision; what would be needed
+  does not decay with distance (radiation), and allowing larger R helps only algebraically.
+- Conclusion (numerical evidence, not a proof): at btExt = 0.05 there is no exact localized, time-symmetric
+  two-soliton; the collision radiates. There is a two-soliton that satisfies the equation up to a residual of
+  ~1e-5 (against 4e-3 for the plain superposition B), with delta = 0.5692 (phase shift 1.138, good Boussinesq
+  1.173). Only btExt = 0.05 was tested.
+- Confirmed directly by time stepping, next section.
+
+### Time-stepping check (`bpe_timestep.py`)
+MATLAB is not available here, so the onewave solvers were not used. `BPETimeStepper` integrates
+
+    (1 - btExt d2/dx2) Utt = d2/dx2 [U - Uxx/bt + (gamma/bt) U^2]
+
+with Fourier differences in x (dx = 0.4, x in [-819.2, 819.2), periodic, damping layer of width 100 at the
+ends) and RK4 in time (dt = 0.01). A single BPE soliton travels to t = 120 with an error of 5e-13.
+Start: t = 0 is the collision; U(x, 0) is the diagonal p = q of the least-squares solution (L = 50, R = 40, h = 0.4),
+U_t(x, 0) = 0. At t = 50..400 a BPE soliton (speed and centre free) is fitted to each wave, and R = U - 2 solitons.
+
+- btExt = 0 (control): the outgoing solitons have speed v to 6e-7 and phase shift -0.5866 (exact); R is
+  1e-8..1e-7 everywhere: the noise level of the procedure.
+- btExt = 0.05: a dispersive wave packet runs ahead of each soliton. Its peak is 15, 21, 29, 36, 43 units ahead
+  at t = 50, 100, 200, 300, 400 (relative speed 0.075, so speed ~1.03, the group velocity of long BPE waves),
+  amplitude 8e-6 at t = 100, falling roughly like t^(-1/3) (5e-6 at t = 300). The deviation in the soliton core
+  falls from 6e-6 to 5e-7 as the soliton sheds it; behind the solitons R stays at 1e-8.
+- Starting from the least-squares solutions with R = 30 and R = 40 gives the same packet (to 5%, same
+  positions), so it comes from the collision, not from the start data. From the whole-box Newton solution the
+  radiation is 5-8x larger (its box artefact); from the good-Boussinesq two-soliton (not adapted) 100x larger.
+- Change of the soliton speed: below the resolution of the fit (|speed - v| < 6e-6; the sign differs between
+  starts), so an amplitude change (inelasticity) is not resolved, |dA/A| < 2e-4.
+- Conclusion: the head-on collision at btExt = 0.05 radiates, with amplitude ~1e-5 (2e-4 of the soliton
+  amplitude 0.045), as the residual-floor test predicted. The localized least-squares solution is the
+  best starting state found: it emits only this intrinsic radiation.
