@@ -74,6 +74,51 @@ Boundary choices (`--boundary`):
   (`solve_consistent_phase`) fits it from the solution 5 units inside the side and re-solves (secant, 3-4 solves).
 - `mirror`: dU/dn = 0 on the sides, plus one corner held at the soliton tails (about 0). Without that anchor
   the background level drifts (constant + soliton is also a solution).
+- `asymptotic`: no data on the sides. The ghost values beyond a side continue U by its asymptotic form there,
+  beyond q = L: U(p, L + d) = W(p) + T(p) exp(-kappa d), the p-wave (no q dependence) plus the tail of the
+  q-wave, kappa = 2 s the soliton decay rate; W, T from the last two rows (`decay_band_matrix`). Shape, phase
+  shift and tail amplitude stay free; corner anchored as for `mirror`. It does NOT remove the resonances:
+  an oscillating wave is not of this form and is reflected, and without side data the Jacobian is much
+  closer to singular. Measured (L = 40, h = 0.4, 4th order):
+
+  | | soliton | mirror | asymptotic |
+  |---|---|---|---|
+  | residual of the exact two-soliton, btExt = 0 | 4.1e-5 | 7.4e-5 | 3.6e-7 |
+  | Newton from it, max\|U - U0\| | 2.9e-6 | 1.9e-4 | 3.4e-4 |
+  | smallest singular value of the Jacobian, btExt = 0 | 8.7e-4 | 1.8e-7 | 1.2e-9 |
+  | the same, btExt = 0.02 | 1.9e-4 | 2.5e-8 | 1.7e-8 |
+  | continuation with steps <= 0.0125 to btExt = 0.05 | reached | reached | stops at 0.030 (L = 50: 0.022) |
+  | \|U(L=40) - U(L=50)\| at btExt = 0.05 | 1.9e-4 | 1.35e-3 | - |
+
+  So the asymptotic ghost values are the most accurate closure (the exact solution fits them 100 times
+  better), but the problem they pose is the worst conditioned, and delta jumps by 1e-2 between neighbouring
+  btExt (0.5713, 0.5795, 0.5675, 0.5779 at 0.015 .. 0.030).
+- `soliton` with `--ghost asymptotic` (`ghost='asymptotic'`): the side values are prescribed as for `soliton`,
+  and the stencils of the three rows next to a side use the asymptotic continuation above in place of the
+  reflection (`--ghost mirror`, the default). This keeps the side data, which condition the problem, and
+  removes the O(tail/h^3) residual of the reflected ghost values. It moves the resonances; it does not
+  remove them. Measured (h = 0.4, 4th order, consistent delta, continuation with steps <= 0.0125):
+
+  | | ghost mirror | ghost asymptotic |
+  |---|---|---|
+  | residual of the exact two-soliton, btExt = 0, L = 40 | 4.1e-5 | 4.5e-7 |
+  | Newton from it, max\|U - U0\|, L = 40 / L = 50 / L = 40 with h = 0.2 | 3.4e-6 / 1.5e-6 / 6.2e-6 | 2.9e-5 / 2.0e-6 / 3.2e-6 |
+  | smallest singular value of the Jacobian, btExt = 0, L = 40 | 8.7e-4 | 4.2e-4 |
+  | continuation, L = 40 | stops at 0.12 (a failed step at 0.0375) | reaches 0.2 (one halved step, at 0.14) |
+  | continuation, L = 50 | | stops at 0.106 |
+  | \|U(L=40) - U(L=50)\| at btExt = 0.05 | 1.9e-4 | 5.7e-4 (1.7e-5, 1.2e-4, 6.2e-5 at 0.0125, 0.025, 0.0375) |
+
+  With L = 40 delta falls from 0.588 to 0.520 between btExt = 0 and 0.2, with wiggles of 3e-3 to 1e-2.
+
+      python run_pq.py --bt-ext 0.2 --continuation --consistent-phase --ghost asymptotic
+
+Wider and lower waves do not help (btExt = 0, where U0 is exact; L = 12/k, h = 0.12/k, 201 nodes, amplitude
+k^2/2): max|U - U0|/amplitude = 8.7e-5, 3.4e-5, 7.2e-5, 1.9e-5, (no convergence), 3.5e-5 for k = 0.4, 0.3, 0.2,
+0.15, 0.1, 0.05, with the smallest singular value between 9e-4 and 6e-8 and no trend; at k = 0.1 the box is
+at a resonance (6.4e-8) and Newton fails already at btExt = 0. For k = 0.15, a larger box with a larger step
+(L = 80, 120, 160 with h = 0.8, 1.2, 1.6) gives 1.9e-5, 2.4e-5, 5.8e-4. So Newton has a small oscillating
+error also for the good Boussinesq equation; there it is driven only by the discretisation and the ghost
+values, and it is as large as that forcing divided by the smallest singular value.
 
 Examples.
 
@@ -198,3 +243,49 @@ U_t(x, 0) = 0. At t = 50..400 a BPE soliton (speed and centre free) is fitted to
 - Conclusion: the head-on collision at btExt = 0.05 radiates, with amplitude ~1e-5 (2e-4 of the soliton
   amplitude 0.045), as the residual-floor test predicted. The localized least-squares solution is the
   best starting state found: it emits only this intrinsic radiation.
+
+## Caveats (session of 2026-12-21; full text in `../chat_continuation_newton_ic_2026-12-21.txt`)
+What to keep in mind when using the pq solver, the continuation and the saved solutions.
+
+**A converged solution is not yet a trustworthy one.**
+- Newton fails only in narrow windows of btExt, where the Jacobian is nearly singular (resonances of the
+  closed box). A large continuation step can jump over a window: `--bt-ext 0.2 --cont-step 0.05` reached 0.2
+  in 3 steps, while steps <= 0.0125 stopped at 0.12 (mirror ghost values, L = 40).
+- A solution found after a jump solves the discrete problem (||G|| ~ 1e-10), but the continuation no longer
+  shows that it is on the same branch as the btExt = 0 two-soliton. Near a window it is visibly distorted
+  (delta = 0.4347 at btExt = 0.125 against 0.55 on either side).
+- delta scatters by 1e-2 between neighbouring btExt and between L = 40 and 50: trust two digits, not four.
+- Checks for such a solution: another box (`--L 50`), another `--cont-step`, and time stepping from it
+  (`../../onewave/python`, `--ic newton`).
+
+**What does not remove the resonances.** All measured, tables above.
+- `--boundary asymptotic`: most accurate ghost values, worst conditioning, stops at btExt = 0.03.
+- `--boundary soliton --ghost asymptotic`: reaches 0.2 in small steps for L = 40 but stops at 0.106 for
+  L = 50; the dependence on L is not smaller. It moves the windows.
+- Wider and lower waves on a larger box with a larger step: no trend; at k = 0.1 (L = 120, h = 1.2) the box is
+  at a resonance and Newton fails already for btExt = 0.
+- A condition built on exp(-kappa d) fits soliton tails; an oscillating wave is not of that form and is
+  reflected. Also the solver imposes U(x, t) = U(x, -t), and for btExt > 0 the collision radiates (time-stepping
+  check above), so a time-symmetric solution must carry that radiation before the collision too. The second
+  argument is reasoning, not a measurement.
+- Newton has a small oscillating error for the good Boussinesq equation as well (3.4e-6 at the defaults, 12
+  sign changes along t = 0): forcing from the discretisation and the ghost values, divided by the smallest
+  singular value.
+
+**Continuation (`--continuation`).**
+- It is `continuation.py` now: adaptive step, secant predictor. `--cont-step` is only the first step; the step
+  grows by 1.5 up to 0.25 after a quick solve and is halved after a failed one.
+- With `--consistent-phase` the step grows after nearly every accepted step, because only the Newton iterations
+  of the last solve of the phase sweep are counted. To stay on a branch, call `bt_ext_continuation` with a
+  small `max_step` (the driver has no option for it).
+- delta is constant during a Newton solve. It is updated between complete solves (`solve_consistent_phase`,
+  secant, 3-4 solves), and carried from one btExt to the next. Without `--consistent-phase` it stays at the
+  good-Boussinesq value 0.5867 for every btExt, and the waves near the sides fit the soliton 10 times worse.
+  Solving for (U, delta) together in one Newton (bordered system) would be faster; it is not implemented and
+  would not move the stall.
+
+**`--save` and `--start`.**
+- `--start` needs the same `--L` and `--h` (error otherwise); a different `--c`, `al`, `bt1`, `bt2`, `theta`
+  gives only a warning. Files saved before 2026-12-21 hold only `v` of these (`pq_bt010.npz`, `pq_bt020.npz`).
+- `--bt-ext` is the target also with `--start`: left out, it is 0, and the run marches back to btExt = 0.
+- The plot window opens after the solve and after `--save`; closing it only ends the script.

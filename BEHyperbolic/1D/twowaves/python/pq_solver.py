@@ -32,6 +32,22 @@ soliton S of speed v, known exactly (bpe_soliton). Two boundary choices:
   2*delta is the collision phase shift, which is not known for btExt > 0;
   solve_consistent_phase fits it from the solution just inside the side and re-solves.
 
+* boundary='asymptotic': no data on the sides; the ghost values outside a side continue the
+  solution by its asymptotic form there. Beyond q = L it is the p-wave, which does not depend
+  on q, plus the tail of the q-wave, which decays like exp(-kappa q), kappa = 2 s (S ~ exp(-2 s |xi|)):
+      U(p, L + d) = W(p) + T(p) exp(-kappa d),
+  with W and T taken from the last two rows, so that
+      U_{n-1+j} = U_{n-1} + c_j (U_{n-1} - U_{n-2}),  c_j = (1 - exp(-kappa h j)) / (exp(kappa h) - 1),
+  and the same on the other three sides. The shape, the position (so the phase shift) and the
+  tail amplitude of the waves stay free; the corner is anchored as for 'mirror'. An oscillating
+  (radiation) wave is not of this form and is reflected, as by the other two choices.
+
+Ghost values with boundary='soliton': the side values are prescribed, but the stencils of the
+three rows next to a side still reach beyond it. ghost='mirror' (default) reflects U there, which
+does not match the wave on the side (an O(tail/h^3) residual near the sides). ghost='asymptotic'
+uses the continuation of boundary='asymptotic' instead, with the prescribed value as U_{n-1}:
+the side data keep the problem well conditioned, and the exact solution fits the ghost values.
+
 The pq square covers the collision from t = -L/v to t = L/v, both before and
 after it, so there is no t_end side at all. What remains for btExt > 0 is the
 resonance of a closed domain (see the README): the solution still depends
@@ -93,8 +109,31 @@ def bpe_soliton(xi, v, bt, bt_ext, gamma):
     return A / np.cosh(s * np.asarray(xi, dtype=float)) ** 2
 
 
-def _difference_matrices(n, h, accuracy):
-    """Mirror (even) matrices of d^m/dp^m, m = 0..4, centred, order `accuracy` (2 or 4)."""
+def decay_band_matrix(band, n, kappa_h):
+    """Sparse n x n matrix of the centred stencil `band`; the ghost values continue u as
+    w + t exp(-kappa d) beyond each end (d = distance from the end node), w and t from the last
+    two nodes:  u_{n-1+j} = u_{n-1} + c_j (u_{n-1} - u_{n-2}),  c_j = (1 - exp(-kappa_h j)) / (exp(kappa_h) - 1),
+    and the mirror image of this at the other end. kappa_h = kappa*h > 0."""
+    band = np.asarray(band, dtype=float).ravel()
+    s = band.size // 2
+    if n < band.size:
+        raise ValueError(f"need at least {band.size} grid nodes, got {n}")
+    c = (1.0 - np.exp(-kappa_h * np.arange(s + 1))) / np.expm1(kappa_h)
+    rows, cols, vals = [], [], []
+    for i in range(n):
+        for k in range(-s, s + 1):
+            j, w = i + k, band[k + s]
+            if 0 <= j <= n - 1:
+                rows.append(i); cols.append(j); vals.append(w)
+            else:
+                end, inner, cj = (0, 1, c[-j]) if j < 0 else (n - 1, n - 2, c[j - (n - 1)])
+                rows += [i, i]; cols += [end, inner]; vals += [w * (1.0 + cj), -w * cj]
+    return sp.csr_matrix((vals, (rows, cols)), shape=(n, n))  # duplicates are summed
+
+
+def _difference_matrices(n, h, accuracy, kappa=None):
+    """Matrices of d^m/dp^m, m = 0..4, centred, order `accuracy` (2 or 4): mirror (even) at the
+    ends, or, with kappa, continued by w + t exp(-kappa d) (decay_band_matrix)."""
     if accuracy not in (2, 4):
         raise ValueError("accuracy must be 2 or 4")
     D = [sp.identity(n, format="csr")]
@@ -103,21 +142,30 @@ def _difference_matrices(n, h, accuracy):
         half = {(2, 1): 1, (2, 2): 1, (2, 3): 2, (2, 4): 2,
                 (4, 1): 2, (4, 2): 2, (4, 3): 3, (4, 4): 3}[(accuracy, m)]
         band = finite_difference_coeff(list(range(-half, half + 1)), m) / h**m
-        D.append(even_band_matrix(band, n))
+        D.append(even_band_matrix(band, n) if kappa is None else decay_band_matrix(band, n, kappa * h))
     return D
 
 
 class BoussinesqPQNewtonSolver:
     """Two-wave problem on the square p, q in [-L, L] with n x n nodes (step h = 2L/(n-1))."""
 
-    BOUNDARIES = ("mirror", "soliton")
+    BOUNDARIES = ("mirror", "soliton", "asymptotic")
 
     def __init__(self, n, h, v, bt1, bt2, al, bt_ext, theta=1.0, accuracy=2, symmetric=True,
-                 boundary="mirror", delta=0.0):
+                 boundary="mirror", delta=0.0, ghost="mirror"):
         """boundary = 'mirror': mirror on all sides, corner (L, L) anchored to the soliton tails.
         boundary = 'soliton': U is prescribed on all four sides as the BPE solitons
         S(p + delta*sign(q)) + S(q + delta*sign(p)) (2*delta = phase shift, see soliton_boundary);
-        delta can be made consistent with the solution by solve_consistent_phase."""
+        delta can be made consistent with the solution by solve_consistent_phase.
+        boundary = 'asymptotic': ghost values continue U by (single wave) + (tail decaying with the
+        soliton rate kappa = 2 s); corner anchored as for 'mirror'; delta is not used. kappa depends
+        on btExt, so set_bt_ext rebuilds the operators.
+        ghost = 'mirror' or 'asymptotic': the values beyond the sides that the stencils near them
+        use, reflected or continued as for boundary='asymptotic' (which always uses the latter).
+        ghost='asymptotic' with boundary='soliton' is the accurate closure of the soliton sides."""
+        if ghost not in ("mirror", "asymptotic"):
+            raise ValueError("ghost must be 'mirror' or 'asymptotic'")
+        self.ghost = "asymptotic" if boundary == "asymptotic" else ghost
         if boundary not in self.BOUNDARIES:
             raise ValueError(f"boundary must be one of {self.BOUNDARIES}")
         self.boundary, self.delta = boundary, delta
@@ -126,18 +174,9 @@ class BoussinesqPQNewtonSolver:
         self.gamma = theta * al * self.bt
         self.N = n * n
         self.p = (np.arange(n) - (n - 1) / 2) * h      # = q
-        D = _difference_matrices(n, h, accuracy)
-
-        def P(a, b):                                    # Dp^a Dq^b on vec(U)
-            return sp.kron(D[b], D[a], format="csr")
-
-        bt = self.bt
-        self.X2 = (P(2, 0) + 2 * P(1, 1) + P(0, 2)).tocsr()                           # d2/dx2
-        T2 = P(2, 0) - 2 * P(1, 1) + P(0, 2)                                          # d2/dt2 / v^2
-        X4 = P(4, 0) + 4 * P(3, 1) + 6 * P(2, 2) + 4 * P(1, 3) + P(0, 4)              # d4/dx4
-        XT = P(4, 0) - 2 * P(2, 2) + P(0, 4)                                          # d4/dx2dt2 / v^2
-        self._A_base = (bt * v**2 * T2 - bt * self.X2 + X4).tocsr()
-        self._A_mixed = (-bt * v**2 * XT).tocsr()
+        self.accuracy, self.kappa = accuracy, None
+        if self.ghost != "asymptotic":                  # for 'asymptotic' they depend on btExt: set_bt_ext
+            self._build_operators()
 
         # orbits of the symmetry group {id, (p,q)->(q,p), (p,q)->(-q,-p), (p,q)->(-p,-q)}
         i, j = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")
@@ -151,9 +190,9 @@ class BoussinesqPQNewtonSolver:
         self._orbit_size = np.asarray(self.S.sum(axis=0)).ravel()
 
         # fixed nodes (their equation is replaced by U = value): the corner orbit (p, q) = (L, L)
-        # for 'mirror' (vec index N-1), every side node for 'soliton'
+        # for 'mirror' and 'asymptotic' (vec index N-1), every side node for 'soliton'
         mask = np.zeros((n, n), dtype=bool)
-        if boundary == "mirror":
+        if boundary != "soliton":
             mask[-1, -1] = True
         else:
             mask[0, :] = mask[-1, :] = mask[:, 0] = mask[:, -1] = True
@@ -170,17 +209,39 @@ class BoussinesqPQNewtonSolver:
     def L(self):
         return self.p[-1]
 
+    def _build_operators(self):
+        """A = _A_base + btExt*_A_mixed and X2 = d2/dx2 from the 1-D difference matrices."""
+        D = _difference_matrices(self.n, self.h, self.accuracy, self.kappa)
+
+        def P(a, b):                                    # Dp^a Dq^b on vec(U)
+            return sp.kron(D[b], D[a], format="csr")
+
+        bt, v = self.bt, self.v
+        self.X2 = (P(2, 0) + 2 * P(1, 1) + P(0, 2)).tocsr()                           # d2/dx2
+        T2 = P(2, 0) - 2 * P(1, 1) + P(0, 2)                                          # d2/dt2 / v^2
+        X4 = P(4, 0) + 4 * P(3, 1) + 6 * P(2, 2) + 4 * P(1, 3) + P(0, 4)              # d4/dx4
+        XT = P(4, 0) - 2 * P(2, 2) + P(0, 4)                                          # d4/dx2dt2 / v^2
+        self._A_base = (bt * v**2 * T2 - bt * self.X2 + X4).tocsr()
+        self._A_mixed = (-bt * v**2 * XT).tocsr()
+
     def set_bt_ext(self, bt_ext):
-        """Change btExt (the u_ttxx coefficient) in place, and the fixed values with it."""
+        """Change btExt (the u_ttxx coefficient) in place, and the fixed values with it
+        (with asymptotic ghost values also the decay rate kappa, so the operators are rebuilt)."""
         self.bt_ext = bt_ext
+        if self.ghost == "asymptotic":
+            # S(xi) ~ 4 A exp(-2 s |xi|), s as in bpe_soliton
+            kappa = 2.0 * np.sqrt(self.bt * (1.0 - self.v**2) / (4.0 * (1.0 - bt_ext * self.bt * self.v**2)))
+            if kappa != self.kappa:
+                self.kappa = kappa
+                self._build_operators()
         self.A = (self._A_base + bt_ext * self._A_mixed).tocsr()
         self.set_delta(self.delta)
 
     def set_delta(self, delta):
-        """Half phase shift used by boundary='soliton' (ignored for 'mirror')."""
+        """Half phase shift used by boundary='soliton' (ignored for 'mirror' and 'asymptotic')."""
         self.delta = delta
         P, Q = np.meshgrid(self.p, self.p, indexing="ij")
-        if self.boundary == "mirror":     # two soliton tails, about 0
+        if self.boundary != "soliton":    # corner anchor: two soliton tails, about 0
             B = np.full((self.n, self.n), 2.0 * float(bpe_soliton(self.L, self.v, self.bt, self.bt_ext, self.gamma)))
         else:
             B = soliton_boundary(P, Q, delta, self.v, self.bt, self.bt_ext, self.gamma)

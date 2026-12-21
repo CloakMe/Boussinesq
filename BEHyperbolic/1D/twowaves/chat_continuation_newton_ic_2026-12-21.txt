@@ -1,0 +1,883 @@
+﻿Chat: pq continuation, --start, Newton initial condition, asymptotic boundary (2026-12-21)
+==========================================================================================
+
+Plain-text export. Only the messages are kept: the commands that were run, their output and the
+file edits are left out. Short lines such as "Now running the tests" are progress notes written
+while a request was being worked on.
+
+====================================================================================================
+[1] USER
+====================================================================================================
+
+for the two waves python files, how does the continuation works. If I start the newton_solver in pq coordinates, lets say for bt_ext = 0.05, can I then use the solution (produced at bt_ext = 0.05) and try for bt_ext = 0.1? Or continuation currently sets the bt_ext step and handles everything and I cannot reuse the existing solution from bt_ext = 0.05?
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+Yes, the solver itself lets you reuse a solution. What you can't currently do is reuse it from the command line across two separate run_pq.py runs.
+
+How continuation works in pq coordinates
+========================================
+
+run_pq.py --continuation does not use continuation.py. It has its own simple loop (run_pq.py:58-83):
+
+1. It builds an evenly spaced ladder linspace(0, bt_ext, m+1) with m = ceil(bt_ext / cont_step).
+2. It starts from U0, the exact good-Boussinesq two-soliton at btExt = 0.
+3. For each rung it calls solver.set_bt_ext(b), solves from the previous rung's solution, and passes the result on as the next starting guess.
+4. It stops at the first rung that fails to converge. There is no step halving and no predictor.
+
+The ladder always starts at 0. With the default --cont-step 0.05, --bt-ext 0.1 --continuation already goes 0 → 0.05 → 0.1, but it recomputes the 0.05 solution each time.
+
+Reusing a solution at the solver level
+======================================
+
+Nothing in BoussinesqPQNewtonSolver is tied to starting at 0:
+
+    solver.set_bt_ext(0.05)
+    r1 = solver.solve(U0)        # or solve_consistent_phase(solver, U0)
+    solver.set_bt_ext(0.10)
+    r2 = solver.solve(r1.U)      # starts from the 0.05 solution
+
+- Boundary values: set_bt_ext rebuilds the matrix and recomputes the soliton boundary values for the new btExt (pq_solver.py:173-177). Because the boundary is part of the system, the starting guess does not need to satisfy it.
+- Phase shift: solver.delta is kept across set_bt_ext. With the same solver object, the consistent phase found at 0.05 is the starting delta at 0.1.
+
+What is missing for separate runs
+=================================
+
+- No load option: run_pq.py has --save but no way to load a start. The start is hardcoded as start = U0 at btExt = 0.
+- Delta must be restored too: the .npz already stores U, bt_ext and delta. A resumed run needs the saved delta passed to the solver, otherwise the soliton boundary starts from the good-Boussinesq phase delta0.
+- Same grid: L, h and the wave speed v (set by --c) must match the saved run.
+
+The adaptive routine
+====================
+
+continuation.py::bt_ext_continuation is the adaptive version (secant predictor, step halving on failure, growth on fast convergence). It takes bt_from and U_start, so it supports resuming directly:
+
+    bt_ext_continuation(solver, U_at_005, bt_from=0.05, bt_to=0.1)
+
+It is only wired into run_ch_1d.py (the x-t solver), where bt_from=0.0 is hardcoded. It works with the pq solver, but it never calls solve_consistent_phase, so delta would stay frozen at its starting value along the whole path.
+
+Adding --start file.npz to run_pq.py is a small change: load U and delta, check the grid matches, and build the ladder from the saved bt_ext to the new target. Say if you want it.
+
+====================================================================================================
+[2] USER
+====================================================================================================
+
+what does the continuation.py produces as output?
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+bt_ext_continuation returns a ContinuationResult (continuation.py:14-19) and writes nothing to disk.
+
+The returned object
+===================
+
+  Field      | Contents
+  -----------+-----------------------------------------------------------
+  bt_ext     | list of the accepted btExt values, starting with bt_from
+  solutions  | list of the converged U arrays, one per accepted value
+  iterations | Newton iteration count for each accepted step
+  completed  | True only if bt_to was reached
+  message    | "reached btExt = ... in N steps", or the reason it stopped
+
+- Only accepted steps are stored: a step where Newton failed is retried with half the step and leaves no entry, so the three lists always have equal length.
+- Every intermediate solution is kept: solutions holds the full path, not just the final U, so solutions[-1] is the solution at bt_ext[-1].
+- On early stop: if the step falls below min_step, it returns the partial path with completed = False, and the solver is reset to the last good btExt.
+- If the first solve fails: when Newton does not converge at bt_from, the lists come back empty.
+
+Console output
+==============
+
+With verbose=True it prints one line per attempt:
+
+    btExt = 0.1000: 4 it, ||G|| = 3.21e-11, max|U| = 0.48213, step 0.1000
+    btExt = 0.2500: Newton failed (...), step -> 0.075
+
+(The numbers here are illustrative, not from a run.)
+
+What run_ch_1d.py does with it
+==============================
+
+The only caller, run_ch_1d.py:73-78, uses just cont.solutions[-1]. It runs one more solver.solve from that solution at the final btExt to get a normal NewtonResult, and that is what gets plotted and saved by --save. The intermediate solutions and the btExt path are discarded, so the .npz contains only the final U.
+
+====================================================================================================
+[3] USER
+====================================================================================================
+
+does continuation.py starts by itself or it starts by the run_ch_1d? I am not sure after your explanations
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+It does not start by itself. continuation.py is only a library module: it defines the ContinuationResult class and the bt_ext_continuation function, and has no main() or if __name__ == "__main__": block. Running python continuation.py does nothing.
+
+It runs only when another script calls the function. Today the one script that does is run_ch_1d.py, and only when you pass the flag:
+
+    python run_ch_1d.py --continuation --bt-ext 1
+
+Without --continuation, run_ch_1d.py does a single Newton solve at the given --bt-ext and never touches continuation.py.
+
+The only other caller is a test in test_newton.py.
+
+run_pq.py also has a --continuation flag, but that one uses its own loop inside run_pq.py and does not call continuation.py at all.
+
+====================================================================================================
+[4] USER
+====================================================================================================
+
+can you make the pq solver to use the continuation lib?
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+Both test files pass, including a new test for the pq continuation. Now running the real driver end to end and comparing with the old behaviour.
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+run_pq.py --continuation now goes through continuation.py::bt_ext_continuation instead of its own loop. Both test files pass, and the run to btExt = 0.1 with --consistent-phase gives the same result as the old loop (delta 0.5576, phase shift -1.1151).
+
+What changed
+============
+
+- continuation.py
+  - It takes an optional solve= callable that replaces the plain Newton solve; run_pq.py uses this to run solve_consistent_phase at every step.
+  - For the pq solver it records solver.delta per accepted step (new ContinuationResult.delta) and restores the last accepted delta after a failed step.
+  - It keeps the solver's result object per accepted step (new ContinuationResult.results).
+  - The x-t path through run_ch_1d.py behaves as before.
+- run_pq.py: the fixed ladder is gone. --cont-step is now the initial step, as in run_ch_1d.py.
+- test_pq.py: one new test runs the continuation on the pq solver with consistent phase and checks residual and delta at every accepted step.
+- README.md: a short note that both drivers use the module.
+
+Behaviour differences you will notice
+=====================================
+
+- Adaptive step: the step is halved when a solve fails (down to 1e-4) and grown ×1.5, up to 0.25, when a solve is quick. The old loop simply stopped at the first failure.
+- Step growth with --consistent-phase: the step grows after nearly every accepted step, because the iteration count the library sees is only that of the last Newton solve in the phase sweep. This costs a few failed-then-halved attempts near the stall point, not wrong answers.
+- Secant predictor: the starting guess for each step is extrapolated from the last two solutions, not just copied from the last one.
+- Console output: one line per attempt in the library's format, now with delta. The per-sweep and per-Newton-iteration detail of the final step is no longer printed.
+
+I have not run it past btExt = 0.1, so the behaviour near the stall around 0.15 noted in the README is untested with the new stepping.
+
+Starting from a saved solution (your earlier 0.05 → 0.1 question) is still not wired into the command line. The library supports it through bt_from and U_start; run_pq.py still always starts at 0.
+
+====================================================================================================
+[5] USER
+====================================================================================================
+
+tell me more on the phase what is it?
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+The phase here is the phase shift from the collision: how far each wave ends up displaced, compared with where it would be if the two waves had passed through each other without interacting.
+
+The physical picture
+====================
+
+Two solitary waves travel towards each other with speeds ±v, collide, and separate again. After the collision each one has the same shape and speed as before, but its position is shifted. That shift is the only lasting trace of the interaction.
+
+In the pq coordinates (p = x - v t, q = x + v t) this is easy to see:
+
+- The right-moving wave depends only on p, so without interaction it would sit at p = 0 for all time.
+- Long before the collision (side q = -L) it is centred at p = +delta.
+- Long after the collision (side q = +L) it is centred at p = -delta.
+
+So delta is the half phase shift, and the full shift is 2*delta. In the run above at btExt = 0.1, delta = 0.5576 and the driver prints the shift as -1.1151 (p after minus p before). The left-moving wave does the same in q, by symmetry.
+
+Why the solver needs it
+=======================
+
+With --boundary soliton, the solver prescribes the solution on the four sides of the square as exact single BPE solitons (soliton_boundary, pq_solver.py:295):
+
+    U = S(p + delta*sign(q)) + S(q + delta*sign(p))
+
+To write that down you must already know where the waves are centred on the sides, which means knowing delta.
+
+- At btExt = 0 (good Boussinesq) there is an exact two-soliton formula, so delta is known: 0.5867 for the default parameters.
+- For btExt > 0 there is no formula. delta is an unknown of the problem, and it changes with btExt (0.5707 at 0.05, 0.5576 at 0.1).
+
+If you prescribe the wrong delta, the boundary pins the waves in the wrong place and the interior solution does not match it.
+
+What --consistent-phase does
+============================
+
+solve_consistent_phase (pq_solver.py:313) finds the delta that the solution itself agrees with:
+
+1. Solve with the current delta.
+2. Take the profile on the line q = L - 5, slightly inside the boundary where the equation holds, and fit the centre c of the wave there.
+3. The phase is consistent when the fitted centre matches the prescribed one, i.e. -c - delta = 0.
+4. If not, update delta by the secant method and solve again (typically 3-4 solves).
+
+You can see the effect in the two runs to btExt = 0.1 above:
+
+                          | delta used                   | wave near the side differs from a soliton by
+  ------------------------+------------------------------+---------------------------------------------
+  with --consistent-phase | 0.5576 (fitted)              | 6.65e-05
+  without                 | 0.5867 (the btExt = 0 value) | 6.78e-04
+
+Without it, the interior wave sits at 0.5392 while the boundary insists on 0.5867, and the mismatch is ten times larger.
+
+This is also why the continuation carries delta along with U: the consistent value at one btExt is the natural starting value for the next.
+
+====================================================================================================
+[6] USER
+====================================================================================================
+
+ok so the delta or the phase shift is calculated on each newton step and is also fixed on each iteration. Please correct me where I am wrong.
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+Half right: delta is fixed during Newton, but it is not calculated on each Newton step. It is updated only between complete Newton solves.
+
+There are three nested loops:
+
+1. Continuation step (outermost): pick the next btExt.
+2. Phase sweep (solve_consistent_phase): pick a delta, run a full Newton solve, then check it.
+3. Newton iterations (innermost): solve for U with both btExt and delta held fixed.
+
+So within one Newton solve, delta is a constant. It enters only through the prescribed boundary values, and those do not change from iteration to iteration. Newton's only unknown is U.
+
+After Newton has converged, the sweep fits the wave centre from the converged U and compares it with the delta that was used. If they disagree, it sets a new delta by the secant method and runs a whole new Newton solve, starting from the previous U. This repeats until the two agree to 1e-5, typically 3-4 solves.
+
+Two more points:
+
+- Across continuation steps: the consistent delta from one btExt is the starting delta for the next, where the sweep then adjusts it again.
+- Without --consistent-phase: there is no sweep at all. delta stays at the good-Boussinesq value (0.5867) for every btExt, which is the second run in the table from before.
+
+====================================================================================================
+[7] USER
+====================================================================================================
+
+is it possible to adjust the phase shift across (may be not all but on a few) newton iterations - is it a good idea?
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+Yes, it is possible, and there are two ways to do it. The second is a good idea for speed, but neither will get you past the btExt ≈ 0.15 stall.
+
+Option 1: update delta every few Newton iterations
+==================================================
+
+You stop each inner Newton solve early (say after 1-2 iterations, or at a loose tolerance like 1e-5), refit the centre, update delta, and continue.
+
+- Saving: you no longer polish U to 1e-10 for a delta you are about to discard.
+- Risk: the secant update needs an accurate value of the mismatch f(delta) = -c - delta. With a half-converged U, f is noisy and the secant step can jump around.
+- Small gain: each re-solve after a delta update is already short, so there is not much to cut.
+
+I would not bother with this one.
+
+Option 2: make delta an unknown of the Newton system
+====================================================
+
+This is the standard approach (a bordered system, as in pseudo-arclength continuation). Newton solves for (U, delta) together:
+
+- One extra unknown: delta, which enters only through the boundary values.
+- One extra equation: the phase condition. In place of the fitted centre, use the fit's normal equation on the line q = L - 5: sum (U - S(p + delta)) * S'(p + delta) = 0. This is smooth in U and delta, so it has a clean Jacobian row.
+- Cost per iteration: the Jacobian gains one column and one row. By block elimination this is two back-substitutions with one factorisation, so about the same as now.
+
+The result is quadratic convergence in U and delta at once: one Newton solve of a few iterations per btExt step, in place of 3-4 complete solves. From the timings above (17 s with the sweep, 5 s without, for the same three steps), I would expect roughly a 2-3× speed-up.
+
+It should be well-posed. The docstring in solve_consistent_phase notes that the mismatch changes sign each sweep with ratio about -0.7, which means df/ddelta ≈ -1.7, safely away from zero.
+
+What it will not fix
+====================
+
+Your README attributes the stall to a nearly singular Jacobian (smallest singular value 1e-4..1e-3) from resonances of the closed domain. That is a property of the U block and does not depend on how delta is updated. A simultaneous solve converges to the same solutions, just faster, and will hit the same limit.
+
+The same goes for the L-dependent 1e-4 differences at btExt = 0.05: they come from the problem, not from the sweep.
+
+Recommendation
+==============
+
+Implement option 2 if the run time of the sweep bothers you, and keep solve_consistent_phase as a cross-check, since both must give the same delta. If the real goal is to get beyond btExt = 0.15, this is not the lever.
+
+====================================================================================================
+[8] USER
+====================================================================================================
+
+ok I would like to run the pq solver with continuation.py - give me a command to try
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+From twowaves/python:
+
+    python run_pq.py --bt-ext 0.1 --continuation --consistent-phase
+
+This is the case I ran earlier (with --no-plot): it takes about 17 s, goes 0 → 0.05 → 0.1, and ends with delta = 0.5576. It opens the four-panel plot at the end.
+
+Useful variations:
+
+- No plot window: add --no-plot.
+- Keep the result: add --save pq_bt010.npz (stores p, U, U0, bt_ext, v, delta).
+- Smaller first step: add --cont-step 0.025.
+- See the step halving at work: use --bt-ext 0.2. Your README puts the stall at about 0.15 for L = 40, so expect failed steps and halving there, and a longer run. I have not run this one.
+- Fixed delta, faster: drop --consistent-phase (about 5 s to 0.1, but the waves near the sides match the soliton ten times worse).
+
+====================================================================================================
+[9] USER
+====================================================================================================
+
+should I close the Figure window in order for the solver to continue or it is not necessary
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+It is not necessary for the solver: the figure only opens after everything is finished. By the time you see the window, the continuation is done, the results are printed, and the .npz file (if you used --save) is already written.
+
+Closing the window only ends the script and gives you the prompt back, because plt.show() is the last line and it waits until the window is closed.
+
+====================================================================================================
+[10] USER
+====================================================================================================
+
+add --start option to run_pq.py to resume from saved npz
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+--start is in run_pq.py and works: resuming from a saved btExt = 0.05 file to 0.1 gives the same result as the full run from 0 (delta 0.5576, phase shift -1.1151).
+
+How to use it
+=============
+
+    python run_pq.py --bt-ext 0.05 --continuation --consistent-phase --save bt005.npz
+    python run_pq.py --bt-ext 0.1  --continuation --consistent-phase --start bt005.npz --save bt010.npz
+
+- With --continuation: the march goes from the saved btExt to --bt-ext, starting from the saved U and delta. It first re-solves at the saved btExt, which takes 0 Newton iterations.
+- Without --continuation: one solve at --bt-ext, using the saved U and delta as the starting guess.
+- --bt-ext is still the target: if you leave it out it defaults to 0, so the run would march back down to 0.
+
+Checks on the file
+==================
+
+- Grid: it must match (same --L and --h), otherwise the run stops with an error naming both grids.
+- Parameters: a different v (from --c), al, bt1, bt2 or theta only prints a warning, and the run continues with the saved U as a guess.
+- Older files: --save now also writes al, bt1, bt2 and theta. Files saved before this change only have v, so only v is compared for them. They still load.
+
+Your pq_bt010.npz and pq_bt020.npz in the folder should therefore work as --start files; I have not loaded them myself. The README has a short note with the two commands above.
+
+====================================================================================================
+[11] USER
+====================================================================================================
+
+put an example command with simple continuation another with save and start in the readme
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+The README now has an "Examples" block in the pq section (README.md:78-90) with both cases:
+
+Simple continuation, btExt from 0 to 0.1:
+
+    python run_pq.py --bt-ext 0.1 --continuation --consistent-phase
+
+Save and resume, 0 → 0.05 saved to a file, then 0.05 → 0.1 from that file:
+
+    python run_pq.py --bt-ext 0.05 --continuation --consistent-phase --save bt005.npz
+    python run_pq.py --bt-ext 0.1  --continuation --consistent-phase --start bt005.npz --save bt010.npz
+
+Both are the commands I ran when testing --start, so they work as written. The text around them says what --save stores and that --start needs the same --L and --h.
+
+====================================================================================================
+[12] USER
+====================================================================================================
+
+it seems that the stall does not appear for the pq solver, this is what I got (it is also saved as npz) 
+
+
+>python run_pq.py --bt-ext 0.2 --continuation --consistent-phase
+grid: 201 x 201 = 40401 nodes, 10201 unknowns after symmetry; k = 0.3000, v = 0.9539, t from -41.9 to 41.9; good-Boussinesq delta = 0.5867
+btExt = 0.0000: 1 it, ||G|| = 3.72e-12, max|U| = 0.09791, delta = 0.5868
+btExt = 0.0500: 1 it, ||G|| = 7.86e-13, max|U| = 0.09780, delta = 0.5707, step 0.0500
+btExt = 0.1250: 2 it, ||G|| = 7.21e-14, max|U| = 0.09535, delta = 0.4347, step 0.0750
+btExt = 0.2000: 1 it, ||G|| = 5.47e-11, max|U| = 0.09755, delta = 0.5186, step 0.1125
+reached btExt = 0.2 in 3 steps
+btExt = 0.2000: converged in 1 iterations, delta = 0.5186, max|U| = 0.09755
+elapsed time = 37.53s
+max|U0| = 0.09791, max|U| = 0.09755, max|U - U0| = 6.560e-03  (U0 = good-Boussinesq two-soliton)
+BPE soliton of speed v: amplitude -0.04501, width parameter 0.1659
+  q = -L+5: wave centre p = +0.5186, max|U - S(p - centre)| = 9.77e-05, min U = -0.04492
+  q = +L-5: wave centre p = -0.5186, max|U - S(p - centre)| = 9.77e-05, min U = -0.04492
+phase shift of the right-moving wave (p after - p before) = -1.0373
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+I checked this, and the stall is still there: your run stepped over it. When I repeated the continuation with small steps (at most 0.0125), it stopped at btExt ≈ 0.12.
+
+What the small-step run shows
+=============================
+
+- It stalls near 0.12: steps to 0.1281, 0.1219, 0.1234, 0.1211 and 0.1217 all failed, the step fell below 1e-3, and the run stopped at 0.1199.
+- It also fails earlier: the step to 0.0375 failed, and the run got past it only by landing on 0.0312 and 0.0406.
+- Delta is not smooth: it should drift slowly with btExt, but it jumps about.
+
+  btExt  | delta  | max|U|
+  -------+--------+--------
+  0.0656 | 0.5676 | 0.09787
+  0.0781 | 0.5566 | 0.09733
+  0.0906 | 0.5601 | 0.09788
+  0.1156 | 0.5563 | 0.09789
+  0.1199 | 0.5633 | 0.09795
+
+Reading your run in that light
+==============================
+
+Your run took steps of 0.075 (0.05 → 0.125 → 0.2), so it only ever tried four values of btExt and each happened to converge.
+
+The step at 0.125 is the warning sign: delta = 0.4347 and max|U| = 0.09535, against about 0.556 and 0.0979 on either side. That is not a point on a smooth branch. In my run, values right next to it (0.1211 to 0.1281) did not converge at all.
+
+So the picture matches what your README describes: the Jacobian becomes nearly singular at particular values of btExt (the box resonances), and Newton fails in narrow windows around them. Between the windows it converges. Large steps can jump the windows; small steps run into them.
+
+What this means for the 0.2 result
+==================================
+
+The solution at btExt = 0.2 is a real converged solution of the discrete problem (||G|| = 5e-11, and the waves near the sides match the soliton to 1e-4). But:
+
+- It was not reached along a continuous path from btExt = 0, so the continuation gives no assurance that it is the same solution family.
+- The scatter in delta between neighbouring btExt values is about 1e-2, so I would not trust delta = 0.5186 beyond two digits.
+
+I could not compare it against a small-step solution, because the small-step run never reached 0.2.
+
+A useful check would be to repeat your exact command with --L 50. If delta and U at 0.2 agree with the L = 40 result to 1e-3 or better, the solution is meaningful; if they differ at the 1e-2 level, it is dominated by the box.
+
+The script I used is at C:\Users\KrassimirAngelow\AppData\Local\Temp\claude\s\175774705236\scratchpad\fine_cont.py, run from twowaves/python as python <that path> 0.0125.
+
+====================================================================================================
+[13] USER
+====================================================================================================
+
+what does stall mean?
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+"Stall" is used in two places here, with related meanings.
+
+1. The continuation stalls
+==========================
+
+This is how I have been using it, and how the README uses it: the continuation cannot advance btExt any further.
+
+The mechanism in continuation.py:
+
+1. It tries the next btExt and Newton fails there.
+2. It halves the step and tries a closer btExt.
+3. If that fails too, it halves again, and so on.
+4. When the step drops below min_step (default 1e-4; I used 1e-3 in my check), it gives up and returns what it has, with completed = False.
+
+In my small-step run this is the last line: step below 0.001 at btExt = 0.1199; stopped. The solution at 0.1199 is fine; the run just could not get from there to any nearby larger value.
+
+2. Newton stalls
+================
+
+This is the message stalled at iteration N: line search could not decrease ||G|| inside a single Newton solve (pq_solver.py:254).
+
+At each iteration Newton computes a correction du and tries u + lam*du with lam = 1, 1/2, 1/4, ... down to 1/64. If none of these makes the residual ||G|| smaller, Newton has a direction but no step along it helps, so it stops and reports failure. The other way a solve fails is not converged after 30 iterations, where the residual keeps decreasing but too slowly.
+
+How they connect
+================
+
+The first is caused by the second. A nearly singular Jacobian gives a huge, unreliable correction du, so the line search cannot reduce the residual and Newton stalls. If that happens at every btExt just ahead of the current one, however small the step, the continuation stalls.
+
+====================================================================================================
+[14] USER
+====================================================================================================
+
+can you translate stall in Bulgarian
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+В този контекст "stall" означава, че процесът спира да напредва, без да е стигнал до целта. Няма един утвърден български термин, но най-близките са:
+
+- стагнация / стагнира — най-подходящото за научен текст: "стагнация на итерационния процес", "методът на Нютон стагнира".
+- засяда / засядане — по-разговорно, но точно по смисъл: "продължението по параметъра засяда при btExt ≈ 0.12".
+- блокира — също разговорно: "итерациите блокират".
+
+За двата случая от предишното обяснение:
+
+  Английски                                          | Български
+  ---------------------------------------------------+------------------------------------------------------------------------
+  the continuation stalls at btExt = 0.12            | продължението по параметъра спира да напредва (засяда) при btExt = 0.12
+  Newton stalled: line search could not decrease ‖G‖ | методът на Нютон стагнира: линейното търсене не успява да намали ‖G‖
+
+Внимавайте с "зацикляне": то означава, че процесът се върти в безкраен цикъл, а тук той просто не може да продължи напред.
+
+За дисертация или статия бих използвал "стагнация" за Нютон и "продължението по параметъра се прекратява" или "не може да бъде продължено" за continuation.
+
+====================================================================================================
+[15] USER
+====================================================================================================
+
+if I jump over the stall point and find a converging U - what it means
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+It means you have a genuine solution of the discrete problem at that btExt, but you have lost the guarantee about which solution it is and how much of it is physical.
+
+What it does tell you
+=====================
+
+Newton converged, so U satisfies the discretised equation on the box to 1e-10, with single solitons on the sides and a delta consistent with the interior. That is true however you got there.
+
+What it no longer tells you
+===========================
+
+Continuation in small steps gives one extra piece of information: each solution is the continuous deformation of the previous one, so you know you are still following the two-soliton from btExt = 0. A jump drops that. On the far side of a point where the Jacobian is singular, three things are possible:
+
+1. Resonance (same branch): one box mode passes through zero frequency at that btExt. The branch continues on the other side, and Newton only fails in a narrow window around the point.
+2. Bifurcation (possibly another branch): several solutions exist beyond the point, and Newton picked one, not necessarily the one you were following.
+3. Fold (branch ends): the original branch turns back, and anything you find beyond it belongs to a different one.
+
+What I think happened here
+==========================
+
+Most likely the first. For btExt > 0 the equation is not integrable, so the collision emits a little radiation. In a closed box with prescribed sides that radiation cannot leave and shows up as standing waves. Their amplitude grows as btExt approaches a resonance and shrinks again beyond it.
+
+This fits what we see:
+
+- At 0.125, close to the failing window, the solution is visibly distorted (delta = 0.4347, lower max|U|).
+- At 0.2, further away, it looks normal again (delta = 0.5186, sides match the soliton to 1e-4).
+- Your README already reports small oscillating differences that fill the box and do not shrink with L.
+
+So the converged U is probably the two-wave solution plus a small box-dependent standing-wave part, whose size depends on how close btExt is to the nearest resonance. I have not verified this.
+
+How to check a solution found by jumping
+========================================
+
+- Change the box: repeat with --L 50. The resonances move with L, so the physical part should agree and the contamination should not.
+- Change the path: reach the same btExt with a different --cont-step. If you get the same U and delta, you are on one branch.
+- Compare with time stepping: evolve two solitons through the collision with bpe_timestep.py and measure the phase shift there. That calculation has no closed-box resonances, so it is the independent test of delta.
+
+====================================================================================================
+[16] USER
+====================================================================================================
+
+can you make an initial condition for the BPE from the newton method - the IC should be used with the current solvers from the onewave folder
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+All 14 onewave tests pass, including the new scaling test. Last step: documenting the new option in the two READMEs.
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+The onewave driver can now start from a Newton solution: --ic newton --newton-file FILE, where the file is what run_pq.py --save writes. It works with your existing pq_bt010.npz and pq_bt020.npz.
+
+From onewave/python:
+
+    python run_test_be1d.py --ic newton --newton-file ../../twowaves/python/pq_bt010.npz --scheme taylor conservative
+
+What it does
+============
+
+- Start: takes u and u_t from the Newton solution at a time before the collision. The default is the waves at x = ∓L/2; --t0 changes it.
+- Run: the scheme steps through the collision to the mirror time after it, unless you give --t-end.
+- Compare: at the end it prints the difference from the Newton solution at that same time. This is the independent check of the Newton solution we discussed.
+
+The rescaling
+=============
+
+The onewave solvers have coefficient 1 on u_xxtt, while the Newton equation has btExt. So x and t are rescaled, with u unchanged:
+
+            | x             | t                     | beta     | alpha    | schemes
+  ----------+---------------+-----------------------+----------+----------+------------------------
+  btExt > 0 | sqrt(btExt)·X | t0 + btExt·sqrt(bt)·T | btExt·bt | theta·al | Taylor v2, conservative
+  btExt = 0 | X/sqrt(bt)    | t0 + T/sqrt(bt)       | 1        | theta·al | Taylor v3, Vesi
+
+alpha, beta1 and beta2 are set from the file, so those command-line options are ignored. --h, --tau, --start-x, --end-x and --t-end are in the scaled X and T; the driver prints the scaling and the wave positions at the start.
+
+Outside the Newton square (wider x, or later times) the solution is continued by the two single BPE solitons from the square's sides, shifted by the file's delta.
+
+Results
+=======
+
+Maximum difference between the scheme and the Newton solution at the mirror time, where the wave amplitude is 0.045:
+
+  btExt | scheme       | difference
+  ------+--------------+-----------
+  0     | Taylor v3    | 5.6e-06
+  0     | Vesi         | 1.8e-04
+  0.1   | Taylor v2    | 9.4e-05
+  0.2   | Taylor v2    | 1.5e-04
+  0.2   | conservative | 1.5e-04
+
+- btExt = 0 is the control: the Newton solution there is the exact two-soliton, and Taylor v3 reproduces it, which confirms the pipeline.
+- btExt = 0.1 and 0.2: the time stepping and Newton agree to about 0.2–0.3 % of the amplitude after the collision. So the 0.2 solution you reached by jumping is close to a real collision. I have not separated how much of the difference is a phase-shift error and how much is radiation.
+- Run time: about 12 s for the 0.1 case with Taylor v2.
+
+One thing to know
+=================
+
+The mass h*sum(v) is not constant with this initial condition. It drifts linearly, by about 3e-4 over the run at btExt = 0 and 1e-2 to 2e-2 at 0.1 and 0.2. At btExt = 0 I traced it to the Newton solution, not the interpolation: the integral of its u_t is 8e-6 where the exact two-soliton on the same grid gives 0. For 0.1 and 0.2 I only saw the drift, without tracing it.
+
+Files
+=====
+
+- New: onewave/python/ic_newton.py (class NewtonTwoWave).
+- Changed: run_test_be1d.py gets the new options.
+- Tests: one new scaling test in test_schemes.py; all 14 pass.
+- READMEs: both are updated.
+- run_pq.py: --save now also writes the boundary type.
+
+====================================================================================================
+[17] USER
+====================================================================================================
+
+makea commit message for the changes please
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+    Use continuation.py in the pq solver, add --start, and Newton IC for onewave
+    
+    twowaves/python:
+    - continuation.py: bt_ext_continuation now also drives the (p, q) solver.
+      New solve= hook replaces the plain Newton solve; solver.delta is recorded
+      per accepted step and restored after a failed one. ContinuationResult
+      gets the fields results and delta.
+    - run_pq.py: --continuation uses bt_ext_continuation (adaptive step,
+      secant predictor) in place of the fixed btExt ladder; with
+      --consistent-phase the phase sweep runs at every step.
+    - run_pq.py: new --start FILE resumes from a --save file (U, delta,
+      btExt); the grid must match, differing parameters give a warning.
+      --save now also writes al, bt1, bt2, theta and the boundary type.
+    - test_pq.py: test of the continuation with the pq solver.
+    
+    onewave/python:
+    - ic_newton.py (new): NewtonTwoWave turns a run_pq.py --save file into
+      u, u_t for the onewave solvers. x and t are rescaled so that the
+      u_xxtt coefficient becomes 1 (btExt > 0: full BPE, beta = btExt*bt;
+      btExt = 0: equation without u_xxtt). Outside the Newton square the
+      solution is continued by the two BPE solitons of its sides.
+    - run_test_be1d.py: new --ic newton --newton-file FILE --t0; alpha,
+      beta1, beta2 come from the file, and the result is compared with the
+      Newton solution at the end time.
+    - test_schemes.py: test of the scaling against single_wave and
+      single_wave_good.
+    
+    READMEs updated with examples for continuation, --save/--start and
+    --ic newton.
+    
+    Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+The three .npz files in twowaves/python (pq_bt010.npz, pq_bt020.npz, pq_bt050.npz) and the __pycache__ folders are untracked; I have left them out of the message on the assumption that you do not want them committed.
+
+====================================================================================================
+[18] USER
+====================================================================================================
+
+would a better boundary condition for the Newton method remove the resonance/"small box-dependant standing-wave part"/a.k.a. oscillation. E.g. I can use the decay on the edge for the p wave to extend the boundary along the q, could you make another boundary condition following the decay on the edge of the box - a.k.a. assymptotic boundary
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+The asymptotic boundary is implemented and the existing tests still pass. Now testing it: the exact case at btExt = 0 first, then box-size dependence and the continuation for btExt > 0.
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+One new test failed because of a mistake in the test itself (it picked the wrong rows to check); fixing that now.
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+I added the asymptotic boundary as --boundary asymptotic, but it does not remove the resonance: the continuation stops earlier than with the other two boundaries. All tests pass, including two new ones.
+
+What I implemented
+==================
+
+On each side there is no prescribed data. Beyond a side, the solution is continued by its asymptotic form, which is how I read your idea. Beyond q = L:
+
+    U(p, L + d) = W(p) + T(p)·exp(-kappa·d)
+
+- W(p) is the p-wave, which does not depend on q.
+- T(p)·exp(-kappa·d) is the tail of the q-wave, decaying with the soliton rate kappa = 2s.
+- W and T come from the last two grid rows, so nothing about the wave's shape or position is imposed.
+
+The same is done on the other three sides. The phase shift is found by the solve itself, so no --consistent-phase sweep is needed.
+
+    python run_pq.py --boundary asymptotic
+
+What the measurements show
+==========================
+
+All at L = 40, h = 0.4, 4th order:
+
+                                                     | soliton | mirror  | asymptotic
+  ---------------------------------------------------+---------+---------+---------------
+  residual of the exact two-soliton, btExt = 0       | 4.1e-5  | 7.4e-5  | 3.6e-7
+  Newton from it, max|U − exact|                     | 2.9e-6  | 1.9e-4  | 3.4e-4
+  smallest singular value of the Jacobian, btExt = 0 | 8.7e-4  | 1.8e-7  | 1.2e-9
+  continuation to btExt = 0.05 (steps ≤ 0.0125)      | reached | reached | stops at 0.030
+
+- The closure itself is accurate: the exact solution fits the asymptotic ghost values about 100 times better than the mirrored ones.
+- The problem it poses is far worse conditioned: with no side data, the Jacobian is nearly singular even at btExt = 0, where an exact solution exists. A tiny residual is amplified into a larger error in U.
+- For btExt > 0 it stalls sooner: at 0.030 for L = 40 and 0.022 for L = 50. On the way, delta jumps by about 1e-2 between neighbouring values (0.5713, 0.5795, 0.5675, 0.5779).
+
+Why a decay condition cannot fix this
+=====================================
+
+The standing-wave part is oscillatory, not decaying. A condition built on exp(-kappa·d) handles soliton tails correctly, but an oscillating wave does not have that form and is reflected back into the box, just as with the mirror or prescribed sides. Only the values of btExt at which the box resonates change.
+
+There is also a more basic obstacle. The solver imposes symmetry in time (U(p,q) = U(q,p)). For btExt > 0 the collision emits radiation afterwards, so a time-symmetric solution must contain the same radiation before the collision as well, as a standing wave. No boundary condition can remove that while the symmetry is kept. I have not tested this claim numerically; it is my reading of why your README's absorbing-layer attempt also failed.
+
+A variant that might be worth having
+====================================
+
+Keep the prescribed soliton values on the sides (which is what conditions the problem) but use the asymptotic ghost values in place of the mirrored ones. That should remove the known boundary artefact of the soliton option (its 4.1e-5 residual above) without losing the conditioning. It would improve accuracy, not remove resonances. I have not built it.
+
+Changes
+=======
+
+- pq_solver.py: decay_band_matrix and the asymptotic option.
+- test_pq.py: two new tests.
+- run_pq.py: the docstring mentions the new option.
+- README.md: the option and the table above.
+
+====================================================================================================
+[19] USER
+====================================================================================================
+
+build the soliton variant with asymptotic ghost values
+
+====================================================================================================
+[20] USER (sent while the previous request was still being worked on)
+====================================================================================================
+
+would two waves with non sharp peaks on a larger domain and greater time step produce less oscilations on the final newton solution - could you try such a thing e.g. only on the Good BE.
+
+====================================================================================================
+[21] USER (sent while the previous request was still being worked on)
+====================================================================================================
+
+finish your work and then do the "two waves with non sharp peaks" question
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+Understood: finishing the ghost-value variant first (its L = 50 run is still going in the background), then the wide-wave question. Adding the test for the variant while the runs finish.
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+Wide-wave experiments are done (no improvement; details at the end). While the L = 50 comparison for the ghost variant finishes, running the tests.
+
+====================================================================================================
+[22] USER (sent while the previous request was still being worked on)
+====================================================================================================
+
+does the newton method produce oscilations on the Good BE where the exact solution exist>
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+The soliton variant with asymptotic ghost values is built as --ghost asymptotic. It moves the resonances but does not remove them, and wider waves do not help either. All tests pass (12 in test_pq.py, 9 in test_newton.py).
+
+1. Soliton sides with asymptotic ghost values
+=============================================
+
+    python run_pq.py --bt-ext 0.2 --continuation --consistent-phase --ghost asymptotic
+
+The side values are still prescribed solitons. Only the three rows next to each side change: their stencils now use the asymptotic continuation, not the reflection. The default is still --ghost mirror.
+
+I ran only the 0 → 0.05 part of that command through the driver. The numbers below come from a separate script with steps of at most 0.0125 (h = 0.4, consistent delta).
+
+                                               | ghost mirror  | ghost asymptotic
+  ---------------------------------------------+---------------+-----------------
+  residual of the exact two-soliton, btExt = 0 | 4.1e-5        | 4.5e-7
+  Newton error at btExt = 0, L = 40            | 3.4e-6        | 2.9e-5
+  the same, L = 50                             | 1.5e-6        | 2.0e-6
+  continuation, L = 40                         | stops at 0.12 | reaches 0.2
+  continuation, L = 50                         | not run       | stops at 0.106
+  |U(L=40) − U(L=50)| at btExt = 0.05          | 1.9e-4        | 5.7e-4
+
+- What improved: the exact solution fits the new ghost values about 100 times better. With L = 40 the small-step continuation now gets from 0 to 0.2 with only one halved step, where the mirror version stalled at 0.12.
+- What did not: with L = 50 it stalls at 0.106, and the dependence on the box size at 0.05 is no smaller. So the success at L = 40 reflects where the resonances happen to sit for that box.
+- Delta along the L = 40 path: it falls from 0.588 to 0.520, with wiggles of 3e-3 to 1e-2. The end value 0.5196 is close to the 0.5186 you got by jumping.
+
+2. Wider, lower waves on a larger domain with a larger step
+===========================================================
+
+I tried this on the good Boussinesq equation, scaling the box and the step with the wave width (L = 12/k, h = 0.12/k, always 201 nodes). It does not reduce the oscillation.
+
+  k    | L   | h   | error / amplitude | smallest singular value
+  -----+-----+-----+-------------------+------------------------
+  0.4  | 30  | 0.3 | 8.7e-5            | 6.5e-4
+  0.3  | 40  | 0.4 | 3.4e-5            | 8.7e-4
+  0.2  | 60  | 0.6 | 7.2e-5            | 1.3e-4
+  0.15 | 80  | 0.8 | 1.9e-5            | 3.3e-4
+  0.1  | 120 | 1.2 | Newton fails      | 6.4e-8
+  0.05 | 240 | 2.4 | 3.5e-5            | 9.5e-6
+
+There is no trend in the error, and the conditioning tends to get worse for wide waves. At k = 0.1 the box sits on a resonance and Newton fails even though the exact solution exists.
+
+Keeping k = 0.15 and only enlarging the box and step (L = 80, 120, 160 with h = 0.8, 1.2, 1.6) gives relative errors of 1.9e-5, 2.4e-5 and 5.8e-4, so that is not better either.
+
+3. Does Newton oscillate on the good Boussinesq equation?
+=========================================================
+
+Yes, but at a much smaller level. At the default settings the Newton solution differs from the exact two-soliton by 3.4e-6 (3.4e-5 of the amplitude), and that difference changes sign 12 times along the line t = 0, so it is an oscillation and not a smooth offset.
+
+The mechanism is the same as for btExt > 0; what differs is the forcing:
+
+- Good Boussinesq: an exact localized solution exists, so the only forcing is the discretisation and ghost-value error. The oscillation is roughly that error divided by the smallest singular value, and it becomes large only when the box hits a resonance (the k = 0.1 row).
+- btExt > 0: the collision also emits real radiation, which does not shrink with h, so the oscillation stays at the 1e-4 level.
+
+The measurements for all three points are in the README. pq_solver.py, run_pq.py and test_pq.py carry the new ghost option and its test.
+
+====================================================================================================
+[23] USER
+====================================================================================================
+
+save the most important caveats from this conversation in both readmes and export the chat into a plain text file. Try to keep formating of tables proper.
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+Caveats are in both READMEs. Now exporting the chat to a plain text file, with the tables converted to aligned columns.
+
+----------------------------------------------------------------------------------------------------
+CLAUDE
+----------------------------------------------------------------------------------------------------
+
+Done, both parts.
+
+- Caveats: a "Caveats" section was added at the end of twowaves/python/README.md (trusting a converged
+  solution, what does not remove the resonances, the continuation, --save and --start) and at the end of
+  onewave/python/README.md (units, parameters, matching scheme, meaning of the final difference, mass
+  drift, the continuation outside the Newton square).
+- Export: this file. It holds the messages only; commands, their output and file edits are left out.

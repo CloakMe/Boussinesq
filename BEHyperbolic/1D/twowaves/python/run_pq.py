@@ -9,7 +9,9 @@
 The square p, q in [-L, L]; on each side there is a single wave. --boundary soliton (default)
 prescribes it as the exact BPE soliton with phase shift 2*delta (delta starts at the
 good-Boussinesq value; --consistent-phase fits it from the solution). --boundary mirror only
-asks dU/dn = 0. After the solve, the profile just inside two sides is compared with the BPE
+asks dU/dn = 0. --boundary asymptotic gives no side data either: beyond a side the solution is continued
+as (single wave) + (tail decaying with the soliton rate), so the phase shift is found by the solve. --ghost asymptotic uses the same continuation for the stencils
+next to prescribed soliton sides (more accurate than the default reflection). After the solve, the profile just inside two sides is compared with the BPE
 soliton, and the phase shift is read off.
 
 --start FILE takes U, delta and btExt from a file written by --save (same grid) instead of the
@@ -40,6 +42,9 @@ def main():
     ap.add_argument("--eps", type=float, default=1e-10, help="tolerance on ||G||_inf")
     ap.add_argument("--max-iter", type=int, default=30)
     ap.add_argument("--boundary", default="soliton", choices=BoussinesqPQNewtonSolver.BOUNDARIES)
+    ap.add_argument("--ghost", default="mirror", choices=("mirror", "asymptotic"),
+                    help="values beyond the sides used by the stencils near them: reflected, or continued as "
+                         "(single wave) + (decaying tail); with --boundary soliton the latter is more accurate")
     ap.add_argument("--consistent-phase", action="store_true",
                     help="with --boundary soliton: fit the phase shift from the solution and re-solve")
     ap.add_argument("--inset", type=float, default=5.0,
@@ -82,7 +87,8 @@ def main():
     continuation = args.continuation and args.bt_ext != bt_from
     solver = BoussinesqPQNewtonSolver(n, args.h, v, args.bt1, args.bt2, args.al,
                                       bt_from if continuation else args.bt_ext, args.theta,
-                                      accuracy=args.accuracy, boundary=args.boundary, delta=delta_start)
+                                      accuracy=args.accuracy, boundary=args.boundary, delta=delta_start,
+                                      ghost=args.ghost)
     p = solver.p
     print(f"grid: {n} x {n} = {n * n} nodes, {solver.reps.size} unknowns after symmetry; "
           f"k = {k:.4f}, v = {v:.4f}, t from {-L / v:.1f} to {L / v:.1f}; "
@@ -131,7 +137,7 @@ def main():
 
     if args.save:
         np.savez(args.save, p=p, U=U, U0=U0, bt_ext=b, delta=solver.delta, residual_inf=res.residual_inf,
-                 boundary=args.boundary, **params)
+                 boundary=args.boundary, ghost=solver.ghost, **params)
         print(f"saved {args.save}")
 
     if not args.no_plot:

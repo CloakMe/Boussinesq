@@ -179,3 +179,25 @@ of the scheme. The driver prints it as TEST_BE1D.m does, with this note; for the
   interior nodes with 3h (3 times the integral); here the times are the true ones and the mass is h*sum(v).
 - Not ported: the other schemes (v10, v11, vnum1, v4, Taylor v1), the movie and the
   convergence figures at the end of `TEST_BE1D.m`, and the `.mat` save (use `--save file.npz`).
+
+## Caveats for `--ic newton` (session of 2026-12-21; full text in `../../twowaves/chat_continuation_newton_ic_2026-12-21.txt`)
+- **Units.** The run is in the rescaled X, T (x = sqrt(btExt) X, t = t0 + btExt sqrt(bt) T for btExt > 0).
+  `--h`, `--tau`, `--start-x`, `--end-x`, `--t-end` are in X, T; only `--t0` is a Newton time. At btExt = 0.1 the
+  default h = 0.4 is 0.126 in x and tau = 0.01 is 0.001 in t: finer than needed, 42,000 steps, 12 s.
+- **Parameters come from the file.** `--alpha`, `--beta1`, `--beta2` are overwritten (alpha = theta al = +3 for
+  the defaults, not the -3 of the other initial conditions; beta = btExt bt). Files written by `run_pq.py`
+  before 2026-12-21 do not hold al, bt1, bt2, theta: its defaults are assumed, and this is printed.
+- **Scheme and btExt must match.** btExt > 0: Taylor v2 or the conservative scheme. btExt = 0: Taylor v3 or
+  Vesi. Other combinations run, and the output marks them "NOT a solution of this equation".
+- **The difference at the end is not an error of the scheme.** Neither side is exact for btExt > 0. Measured:
+  9.4e-5 (btExt = 0.1) and 1.5e-4 (0.2) of an amplitude 0.045, so 0.2-0.3 %. How much of it is a phase-shift
+  error of the Newton solution and how much is radiation was not separated.
+- **The mass drifts linearly** (3e-4 at btExt = 0, 1e-2 to 2e-2 at 0.1 and 0.2 over the run). At btExt = 0 this
+  comes from the Newton solution: h*sum(u_t) is 8e-6 where the exact two-soliton on the same grid gives 0. It
+  is not a fault of the schemes; with the other initial conditions the mass changes by 1e-7.
+- **Outside the Newton square** (wider x, or |t| > L/v) the solution is two single solitons placed with the
+  file's delta. At the default t0 = -L/(2v) the wave centres lie on the edge of the square, so half of each
+  wave is this formula and half is the Newton solution. For files made with `--boundary mirror` or
+  `asymptotic` delta is not fitted and the pieces need not join well.
+- **The Newton solution itself has caveats** (resonances of its box, delta good to two digits, solutions
+  reached by jumping over a stall): see the caveats in `../../twowaves/python/README.md`.

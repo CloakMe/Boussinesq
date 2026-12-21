@@ -133,6 +133,68 @@ def test_bt_ext_continuation_with_pq_solver():
         assert abs(-fit_wave_centre(s.p, U[:, j], V, BT, b, GAMMA)[0] - d) < 1e-4
 
 
+def test_decay_band_matrix_continues_constant_plus_decaying_tail():
+    """The ghost values of decay_band_matrix are exact for w + t exp(-kappa d) at each end: the
+    matrix gives the same as the stencil on a longer grid, in the first and last rows too."""
+    from fd_operators import finite_difference_coeff
+    from pq_solver import decay_band_matrix
+    n, h, kappa, half = 30, 0.4, 0.31, 3
+    band = finite_difference_coeff(list(range(-half, half + 1)), 4) / h**4
+    x = h * np.arange(-half, n + half)
+    right = 2.0 - 0.7 * np.exp(-kappa * (x - x[half + n - 1]))         # decays beyond the right end
+    left = 0.3 + 1.1 * np.exp(kappa * (x - x[half]))                   # decays beyond the left end
+    # (f, the rows that use the ghost values of that end)
+    for f, rows in ((right, slice(n - half, n)), (left, slice(0, half))):
+        ref = np.array([band @ f[i:i + 2 * half + 1] for i in range(n)])
+        got = decay_band_matrix(band, n, kappa * h) @ f[half:-half]
+        assert np.abs(got[rows] - ref[rows]).max() < 1e-9 * np.abs(ref[rows]).max()
+
+
+def test_asymptotic_boundary_at_bt_ext_0():
+    """boundary='asymptotic': the exact two-soliton fits the ghost values far better than with mirrors
+    (residual 100 times smaller), the operator keeps the symmetries, and Newton from the exact
+    solution finds the phase shift without any side data. The Jacobian is much closer to singular
+    than with soliton sides, so U moves by 1e-3 relative (see the README)."""
+    sols = {}
+    for bnd in ("mirror", "asymptotic"):
+        s = BoussinesqPQNewtonSolver(201, 0.4, V, 1.0, 1.0, AL, 0.0, accuracy=4, boundary=bnd)
+        P, Q = np.meshgrid(s.p, s.p, indexing="ij")
+        U0 = two_soliton_pq(P, Q, V, BT, GAMMA)
+        sols[bnd] = s, U0, np.abs(s._free_residual(s._vec(U0))).max()
+    s, U0, res = sols["asymptotic"]
+    assert res < 1e-2 * sols["mirror"][2]
+    G = s.residual(U0)
+    assert np.abs(G - G.T).max() < 1e-12 and np.abs(G - G[::-1, ::-1].T).max() < 1e-12
+    r = s.solve(U0, eps=1e-10, verbose=False)
+    assert r.converged and np.abs(r.U - U0).max() < 5e-3 * np.abs(U0).max()
+    j = int(round(5.0 / s.h))
+    exact = -fit_wave_centre(s.p, U0[:, -1], V, BT, 0.0, GAMMA)[0]
+    assert abs(-fit_wave_centre(s.p, r.U[:, -1 - j], V, BT, 0.0, GAMMA)[0] - exact) < 5e-3
+    s.set_bt_ext(0.3)                    # kappa follows btExt: the operators are rebuilt
+    k0 = s.kappa
+    s.set_bt_ext(0.0)
+    assert k0 > s.kappa and abs(s.kappa - np.sqrt(1 - V**2)) < 1e-14
+
+
+def test_soliton_sides_with_asymptotic_ghost_values():
+    """boundary='soliton', ghost='asymptotic': the exact two-soliton leaves a residual 50 times
+    smaller than with mirrored ghost values (no O(tail/h^3) artefact at the sides), the operator
+    keeps the symmetries, and the consistent phase is still the exact one."""
+    res = {}
+    for ghost in ("mirror", "asymptotic"):
+        s = BoussinesqPQNewtonSolver(201, 0.4, V, 1.0, 1.0, AL, 0.0, accuracy=4, boundary="soliton",
+                                     delta=0.5866, ghost=ghost)
+        P, Q = np.meshgrid(s.p, s.p, indexing="ij")
+        U0 = two_soliton_pq(P, Q, V, BT, GAMMA)
+        res[ghost] = np.abs(s._free_residual(s._vec(U0))).max()
+    assert res["asymptotic"] < 0.02 * res["mirror"]
+    G = s.residual(U0)
+    assert np.abs(G - G.T).max() < 1e-12 and np.abs(G - G[::-1, ::-1].T).max() < 1e-12
+    r, delta, _ = solve_consistent_phase(s, U0, verbose=False, eps=1e-10)
+    assert r.converged and abs(delta - 0.5866) < 3e-3
+    assert np.abs(r.U - U0).max() < 1e-3 * np.abs(U0).max()
+
+
 def test_time_stepper_moves_a_bpe_soliton_exactly():
     from bpe_timestep import BPETimeStepper, fit_soliton
     for bt_ext in (0.0, 0.5):
