@@ -3,18 +3,25 @@
     python run_pq.py                                  # btExt = 0, compare with the exact two-soliton
     python run_pq.py --bt-ext 0.2 --continuation --consistent-phase
     python run_pq.py --boundary mirror --no-plot
+    python run_pq.py --bt-ext 0.05 --continuation --consistent-phase --save bt005.npz
+    python run_pq.py --bt-ext 0.1 --continuation --consistent-phase --start bt005.npz   # resume at 0.05
 
 The square p, q in [-L, L]; on each side there is a single wave. --boundary soliton (default)
 prescribes it as the exact BPE soliton with phase shift 2*delta (delta starts at the
 good-Boussinesq value; --consistent-phase fits it from the solution). --boundary mirror only
 asks dU/dn = 0. After the solve, the profile just inside two sides is compared with the BPE
 soliton, and the phase shift is read off.
+
+--start FILE takes U, delta and btExt from a file written by --save (same grid) instead of the
+good-Boussinesq two-soliton at btExt = 0: with --continuation the march goes from the saved btExt
+to --bt-ext, without it there is one solve at --bt-ext from the saved U.
 """
 import argparse
 import time
 
 import numpy as np
 
+from continuation import bt_ext_continuation
 from pq_solver import (BoussinesqPQNewtonSolver, bpe_soliton, fit_wave_centre, solve_consistent_phase,
                        two_soliton_pq)
 
@@ -37,9 +44,14 @@ def main():
                     help="with --boundary soliton: fit the phase shift from the solution and re-solve")
     ap.add_argument("--inset", type=float, default=5.0,
                     help="distance from the side of the line where the wave is fitted")
-    ap.add_argument("--continuation", action="store_true", help="march btExt from 0 to --bt-ext")
-    ap.add_argument("--cont-step", type=float, default=0.05)
-    ap.add_argument("--save", default="", help="save p, U, U0 to this .npz file")
+    ap.add_argument("--continuation", action="store_true",
+                    help="continuation in btExt from 0 (or the --start btExt) to --bt-ext "
+                         "(continuation.py: adaptive step)")
+    ap.add_argument("--cont-step", type=float, default=0.05, help="initial btExt step of the continuation")
+    ap.add_argument("--start", default="", metavar="FILE",
+                    help="resume from a --save file: start from its U and delta, and with "
+                         "--continuation from its btExt (needs the same --L and --h)")
+    ap.add_argument("--save", default="", help="save p, U, U0, btExt, delta and the parameters to this .npz file")
     ap.add_argument("--no-plot", action="store_true")
     args = ap.parse_args()
 
@@ -55,32 +67,48 @@ def main():
     # good-Boussinesq half phase shift: the p-wave on q = +L is centred at -delta
     delta0 = -fit_wave_centre(grid, U0[:, -1], v, bt, 0.0, gamma)[0]
 
-    bt_steps = [args.bt_ext]
-    if args.continuation and args.bt_ext != 0.0:
-        m = max(1, int(np.ceil(abs(args.bt_ext) / args.cont_step - 1e-9)))
-        bt_steps = list(np.linspace(0.0, args.bt_ext, m + 1))
-    solver = BoussinesqPQNewtonSolver(n, args.h, v, args.bt1, args.bt2, args.al, bt_steps[0], args.theta,
-                                      accuracy=args.accuracy, boundary=args.boundary, delta=delta0)
+    params = dict(v=v, al=args.al, bt1=args.bt1, bt2=args.bt2, theta=args.theta)
+    U_start, bt_from, delta_start = U0, 0.0, delta0
+    if args.start:
+        with np.load(args.start) as f:
+            if f["U"].shape != (n, n) or not np.allclose(f["p"], grid, rtol=0, atol=1e-9 * L):
+                ap.error(f"--start {args.start}: grid {f['p'].size} points on [{f['p'][0]:g}, {f['p'][-1]:g}] "
+                         f"does not match this run ({n} points on [{-L:g}, {L:g}]); use the same --L and --h")
+            U_start, bt_from, delta_start = f["U"], float(f["bt_ext"]), float(f["delta"])
+            for name, val in params.items():           # files from before these were saved only have v
+                if name in f and not np.isclose(float(f[name]), val, rtol=1e-12, atol=0):
+                    print(f"warning: --start file has {name} = {float(f[name]):g}, this run has {val:g}")
+        print(f"start: {args.start}, btExt = {bt_from:g}, delta = {delta_start:.4f}")
+    continuation = args.continuation and args.bt_ext != bt_from
+    solver = BoussinesqPQNewtonSolver(n, args.h, v, args.bt1, args.bt2, args.al,
+                                      bt_from if continuation else args.bt_ext, args.theta,
+                                      accuracy=args.accuracy, boundary=args.boundary, delta=delta_start)
     p = solver.p
     print(f"grid: {n} x {n} = {n * n} nodes, {solver.reps.size} unknowns after symmetry; "
           f"k = {k:.4f}, v = {v:.4f}, t from {-L / v:.1f} to {L / v:.1f}; "
           f"good-Boussinesq delta = {delta0:.4f}")
 
     tic = time.perf_counter()
-    start = U0
-    for b in bt_steps:
-        solver.set_bt_ext(b)
-        last = b == bt_steps[-1]
-        kw = dict(eps=args.eps, max_iter=args.max_iter)
+    attempts = []
+
+    def solve(guess, verbose=False):
+        kw = dict(eps=args.eps, max_iter=args.max_iter, verbose=verbose)
         if args.consistent_phase and args.boundary == "soliton":
-            res, _, _ = solve_consistent_phase(solver, start, inset=args.inset, verbose=last, **kw)
+            r, _, _ = solve_consistent_phase(solver, guess, inset=args.inset, **kw)
         else:
-            res = solver.solve(start, verbose=last, **kw)
-        print(f"btExt = {b:.4f}: {res.message}, delta = {solver.delta:.4f}, "
-              f"max|U| = {np.abs(res.U).max():.5f}")
-        if not res.converged:
-            break
-        start = res.U
+            r = solver.solve(guess, **kw)
+        attempts.append(r)
+        return r
+
+    if continuation:
+        cont = bt_ext_continuation(solver, U_start, bt_from=bt_from, bt_to=args.bt_ext, step=args.cont_step,
+                                   solve=solve)
+        # solver is now at the last accepted btExt (and its delta); report that solution
+        res = cont.results[-1] if cont.results else attempts[-1]
+    else:
+        res = solve(U_start, verbose=True)
+    print(f"btExt = {solver.bt_ext:.4f}: {res.message}, delta = {solver.delta:.4f}, "
+          f"max|U| = {np.abs(res.U).max():.5f}")
     print(f"elapsed time = {time.perf_counter() - tic:.2f}s")
     U = res.U
     b = solver.bt_ext
@@ -102,7 +130,8 @@ def main():
     print(f"phase shift of the right-moving wave (p after - p before) = {c_after - c_before:+.4f}")
 
     if args.save:
-        np.savez(args.save, p=p, U=U, U0=U0, bt_ext=b, v=v, delta=solver.delta, residual_inf=res.residual_inf)
+        np.savez(args.save, p=p, U=U, U0=U0, bt_ext=b, delta=solver.delta, residual_inf=res.residual_inf,
+                 boundary=args.boundary, **params)
         print(f"saved {args.save}")
 
     if not args.no_plot:

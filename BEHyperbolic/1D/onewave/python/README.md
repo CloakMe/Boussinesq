@@ -20,6 +20,7 @@ and Taylor v3 the same equation with beta, u_tt = d2/dx2 [ beta u - u_xx + alpha
 | `taylor_v3.py` | `TaylorV3Solver`, `taylor_v3(...)`, `taylor_v3_tau_max`: port of `BE1D_tv3.m` + `calc_der_sub.m` |
 | `utils.py` | `grid`, `default_estep`, matrices `delta2` (`deltah.m`), `delta4` (`deltaOh4.m`), `delta2_zero_ends` (`vesi_deltah.m`), `factorize` (sparse LU, replaces `pentsolv`, `diag3solv`, `BMM`), `picard` (the iteration of the `SIT_*.m` files) |
 | `ic_2waves.py` | `two_waves`: port of `IC_2Waves.m` (`GetInitialCondition2w`), the two-soliton u = 2 (log F)_xx and u_t; `single_wave`: port of `u_ex.m` + `dudt_ex.m`, the soliton of the full BPE; `single_wave_good`: the soliton of the equation without u_xxtt (new, not in MATLAB) |
+| `ic_newton.py` | `NewtonTwoWave`: initial condition from a Newton two-wave solution of `../../twowaves/python/run_pq.py --save` (new, not in MATLAB) |
 | `run_test_be1d.py` | driver, counterpart of `TEST_BE1D.m`, same defaults (`--help`) |
 | `test_schemes.py` | self-checks (`py -3.14 -m pytest test_schemes.py`) |
 
@@ -58,6 +59,33 @@ implements those methods. Layer k is at t_start + k tau; every scheme stops when
   when beta = 1. For beta = 1, c = sqrt(1 - k^2) it is the one-wave limit of the IC_2Waves two-soliton,
   (k^2/2) sech^2(k (x - c t)/2). MATLAB has no single wave for this equation: `u_ex` (full BPE) and
   `vesi_GetInitialCondition.m` (a symmetric two-wave, k and -k) do not fit.
+- `--ic newton --newton-file FILE` (not in the MATLAB code): a Newton two-wave solution, the `.npz` written by
+  `../../twowaves/python/run_pq.py --save FILE`. It holds U(p, q), p = x - v t, q = x + v t, a solution of
+  bt U_tt - bt U_xx - btExt bt U_xxtt + U_xxxx - theta al bt (U^2)_xx = 0. The solvers here have coefficient 1
+  at u_xxtt, so x and t are rescaled, with u(X, T) = U(x, t):
+  - btExt > 0: x = sqrt(btExt) X, t = t0 + btExt sqrt(bt) T, beta = btExt bt, alpha = theta al: the full BPE
+    (Taylor v2, conservative);
+  - btExt = 0: x = X/sqrt(bt), t = t0 + T/sqrt(bt), beta = 1, alpha = theta al: the equation without u_xxtt
+    (Taylor v3, Vesi).
+
+  alpha, beta1, beta2 are taken from the file (`--alpha`, `--beta1`, `--beta2` are ignored). `--t0` is the
+  Newton time of the initial condition (default -L/(2v): the waves at x = -+L/2, moving towards each other).
+  `--start-x`, `--end-x`, `--h`, `--tau`, `--t-end` are in X and T; without them the x interval is twice the
+  Newton square and the run ends at the mirror time t = -t0 after the collision. Outside the square
+  (wider x, or times beyond +-L/v) the solution is continued by the two single BPE solitons that the Newton
+  problem has on its sides, shifted by the file's delta. At the end the scheme is compared with the Newton
+  solution at the same time: neither is exact, the difference checks both.
+
+      python ../../twowaves/python/run_pq.py --bt-ext 0.1 --continuation --consistent-phase --save bt010.npz
+      python run_test_be1d.py --ic newton --newton-file bt010.npz --scheme taylor conservative
+
+  Measured, max difference from the Newton solution at the mirror time (max|u| = 0.045 there; Newton with
+  L = 40, h = 0.4; schemes with h = 0.4, tau = 0.01 in X, T): btExt = 0: Taylor v3 5.6e-6, Vesi 1.8e-4;
+  btExt = 0.1: Taylor v2 9.4e-5; btExt = 0.2: Taylor v2 1.5e-4, conservative 1.5e-4.
+  The mass h*sum(v) is not constant with this initial condition (it changes by 3e-4 at btExt = 0, 1e-2 to
+  2e-2 at 0.1 and 0.2, linearly in t): h*sum(u_t) of the Newton solution is not exactly 0 (8e-6 at btExt = 0,
+  where it is 0 for the exact two-soliton on the same grid).
+
 The driver marks, for each scheme, whether the comparison at t_end is with an exact solution of its equation.
 
 ## The schemes

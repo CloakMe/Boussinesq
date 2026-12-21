@@ -109,6 +109,30 @@ def test_localized_least_squares_control_at_bt_ext_0():
     assert abs(r[2].delta - 0.5866) < 5e-3
 
 
+def test_bt_ext_continuation_with_pq_solver():
+    """continuation.bt_ext_continuation drives the (p, q) solver: every accepted step is a
+    converged solution at its btExt with a consistent delta, and delta is recorded per step."""
+    from continuation import bt_ext_continuation
+    s = BoussinesqPQNewtonSolver(101, 0.8, V, 1.0, 1.0, AL, 0.0, accuracy=4, boundary="soliton", delta=0.5)
+    P, Q = np.meshgrid(s.p, s.p, indexing="ij")
+    U0 = two_soliton_pq(P, Q, V, BT, GAMMA)
+
+    def solve(guess):
+        return solve_consistent_phase(s, guess, verbose=False, eps=1e-10)[0]
+
+    r = bt_ext_continuation(s, U0, bt_to=0.05, step=0.025, solve=solve, verbose=False)
+    assert r.completed, r.message
+    assert r.bt_ext[0] == 0.0 and abs(r.bt_ext[-1] - 0.05) < 1e-14
+    assert len(r.solutions) == len(r.results) == len(r.delta) == len(r.bt_ext)
+    assert s.bt_ext == r.bt_ext[-1] and s.delta == r.delta[-1]
+    j = s.n - 1 - int(round(5.0 / s.h))
+    for b, d, U in zip(r.bt_ext, r.delta, r.solutions):
+        s.set_bt_ext(b)
+        s.set_delta(d)
+        assert np.abs(s._free_residual(s._vec(U))).max() < 1e-10
+        assert abs(-fit_wave_centre(s.p, U[:, j], V, BT, b, GAMMA)[0] - d) < 1e-4
+
+
 def test_time_stepper_moves_a_bpe_soliton_exactly():
     from bpe_timestep import BPETimeStepper, fit_soliton
     for bt_ext in (0.0, 0.5):

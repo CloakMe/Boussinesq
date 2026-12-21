@@ -38,6 +38,11 @@ Requirements: `numpy`, `scipy`, plus `matplotlib` for plots, `pytest` for the te
 prediction. The step is halved when Newton fails and grown ×1.5 when Newton needs ≤ 3 iterations.
 The fixed boundary nodes keep the btExt = 0 guess values. Driver: `--continuation --bt-ext 1`.
 
+Both drivers use it (`run_ch_1d.py` and `run_pq.py`, flag `--continuation`). For the (p, q) solver the
+boundary values follow btExt, `solver.delta` is recorded per accepted step (`ContinuationResult.delta`)
+and put back after a failed step, and `solve=` replaces the plain Newton solve, which is how
+`run_pq.py` runs `solve_consistent_phase` at every step.
+
 The initial guess for `--guess xt` is scaled to the exact good-Boussinesq two-soliton for any
 `al`, `theta`, `bt`: `(3/(theta*al)) * U_xt(sqrt(bt)*x, sqrt(bt)*t)`.
 
@@ -70,7 +75,23 @@ Boundary choices (`--boundary`):
 - `mirror`: dU/dn = 0 on the sides, plus one corner held at the soliton tails (about 0). Without that anchor
   the background level drifts (constant + soliton is also a solution).
 
+Examples.
+
+Simple continuation, btExt from 0 to 0.1 (delta fitted at every step):
+
     python run_pq.py --bt-ext 0.1 --continuation --consistent-phase
+
+Save and resume. `--save FILE` writes U, delta, btExt and the parameters; `--start FILE` resumes from such a
+file on the same grid (same `--L` and `--h`): with `--continuation` from the saved btExt to `--bt-ext`,
+without it one solve at `--bt-ext`. The first command goes 0 → 0.05 and saves, the second continues
+0.05 → 0.1 from that file and saves again:
+
+    python run_pq.py --bt-ext 0.05 --continuation --consistent-phase --save bt005.npz
+    python run_pq.py --bt-ext 0.1  --continuation --consistent-phase --start bt005.npz --save bt010.npz
+
+The saved file is also an initial condition for the time-stepping schemes in `../../onewave/python`
+(`run_test_be1d.py --ic newton --newton-file bt010.npz`, see the README there): they start from the Newton
+solution before the collision and are compared with it after the collision.
 
 Measured (k = 0.3, v = 0.954, h = 0.4, 4th order), |U(L=40) - U(L=50)|:
 

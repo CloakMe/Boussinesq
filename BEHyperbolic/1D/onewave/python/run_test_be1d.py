@@ -14,6 +14,13 @@ Initial condition (--ic), as TEST_BE1D.m's ic_new switch:
   good   (not in the MATLAB code): the soliton of the equation without u_xxtt,
          3 (c^2 - beta)/(2 alpha beta) sech^2(sqrt(beta - c^2) (x + shift - c t)/2), c^2 < beta (--c 0.8,
          --shift 30). Exact for Taylor v3, and for Vesi when beta = 1.
+  newton (not in the MATLAB code): a Newton two-wave solution, --newton-file FILE written by
+         ../../twowaves/python/run_pq.py --save, taken at the Newton time --t0 (default: waves at -+L/2).
+         x and t are rescaled so that the equation becomes the one of the schemes (ic_newton.py); alpha,
+         beta1, beta2 come from the file. btExt > 0: full BPE (Taylor v2, conservative); btExt = 0: the
+         equation without u_xxtt (Taylor v3, Vesi). Without --start-x, --end-x, --t-end: twice the Newton
+         square in x, and the run goes to the mirror time after the collision.
+             python run_test_be1d.py --ic newton --newton-file ../../twowaves/python/bt010.npz
 Vesi also takes its second layer from the IC formula at t = tau. At the end the solution is compared
 with the same formula at t_end, as TEST_BE1D.m does; this is the true error only for the schemes
 whose equation the formula solves (marked in the output).
@@ -27,6 +34,7 @@ from taylor_v2 import taylor_v2
 from taylor_v3 import taylor_v3
 from vesi import vesi
 from ic_2waves import default_parameters, single_wave, single_wave_good, two_waves
+from ic_newton import NewtonTwoWave
 
 # which IC formula solves the equation of which scheme
 FULL_BPE = ("Taylor v2", "conservative v3")
@@ -35,11 +43,12 @@ FULL_BPE = ("Taylor v2", "conservative v3")
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--scheme", nargs="+", default=["taylor"], choices=("taylor", "conservative", "vesi", "taylor3"))
-    ap.add_argument("--start-x", type=float, default=-60.0)
-    ap.add_argument("--end-x", type=float, default=60.0)
+    ap.add_argument("--start-x", type=float, default=None, help="default -60 (newton: twice the Newton square)")
+    ap.add_argument("--end-x", type=float, default=None, help="default 60 (newton: twice the Newton square)")
     ap.add_argument("--h", type=float, default=0.4)
     ap.add_argument("--tau", type=float, default=0.01)
-    ap.add_argument("--t-end", type=float, default=10.0, help="t_interval in TEST_BE1D.m")
+    ap.add_argument("--t-end", type=float, default=None,
+                    help="t_interval in TEST_BE1D.m; default 10 (newton: the mirror time after the collision)")
     ap.add_argument("--beta1", type=float, default=1.0)
     ap.add_argument("--beta2", type=float, default=1.0)
     ap.add_argument("--alpha", type=float, default=-3.0)
@@ -49,8 +58,13 @@ def main():
     ap.add_argument("--matlab-derivatives", action="store_true",
                     help="Taylor v3: u_ttt.. as in calc_der_sub.m (only O(tau); diverges at the defaults)")
     ap.add_argument("--no-picard", action="store_true", help="Vesi: nonlinear term at the middle layer, no iteration")
-    ap.add_argument("--ic", default="two", choices=("two", "single", "good"),
-                    help="two-soliton, single soliton of the full BPE, or single soliton without u_xxtt")
+    ap.add_argument("--ic", default="two", choices=("two", "single", "good", "newton"),
+                    help="two-soliton, single soliton of the full BPE, single soliton without u_xxtt, "
+                         "or a Newton two-wave solution (--newton-file)")
+    ap.add_argument("--newton-file", default="", metavar="FILE",
+                    help="--ic newton: .npz written by twowaves/python/run_pq.py --save")
+    ap.add_argument("--t0", type=float, default=None,
+                    help="--ic newton: Newton time (unscaled t) of the initial condition; default -L/(2v)")
     ap.add_argument("--c", type=float, default=None,
                     help="single soliton: c (default 3, speed c*sqrt(beta1/beta2)); good: speed (default 0.8)")
     ap.add_argument("--shift", type=float, default=30.0, help="single soliton: u_ex(x + shift, t)")
@@ -59,7 +73,26 @@ def main():
     args = ap.parse_args()
 
     P = default_parameters()
-    if args.ic == "two":
+    newton = None
+    if args.ic == "newton":
+        if not args.newton_file:
+            ap.error("--ic newton needs --newton-file FILE")
+        newton = exact = NewtonTwoWave(args.newton_file, args.t0)
+        ic_name = "Newton two-wave solution"
+        print(newton.describe())
+        # the equation is fixed by the file
+        args.alpha, args.beta1, args.beta2 = newton.alpha, newton.beta1, newton.beta2
+        half = float(np.ceil(2.0 * newton.L / newton.x_scale))
+        if args.start_x is None:
+            args.start_x = -half
+        if args.end_x is None:
+            args.end_x = half
+        if args.t_end is None:
+            args.t_end = newton.T_mirror
+        if args.t_end <= 0:
+            ap.error(f"t_end = {args.t_end:g}: give --t-end, or a --t0 before the collision (t0 < 0)")
+        print(f"  X in [{args.start_x:g}, {args.end_x:g}], t_end = {args.t_end:g}")
+    elif args.ic == "two":
         exact = lambda xx, t: two_waves(xx, t, **P)
         ic_name = "IC_2Waves two-soliton"
     elif args.ic == "single":
@@ -70,6 +103,12 @@ def main():
         c = 0.8 if args.c is None else args.c
         exact = lambda xx, t: single_wave_good(xx + args.shift, t, c, args.alpha, args.beta1, args.beta2)
         ic_name = "single soliton without u_xxtt"
+    if args.start_x is None:
+        args.start_x = -60.0
+    if args.end_x is None:
+        args.end_x = 60.0
+    if args.t_end is None:
+        args.t_end = 10.0
     h = args.h
     n = int(round((args.end_x - args.start_x) / h)) + 1
     x = args.start_x + h * np.arange(n)
@@ -96,12 +135,19 @@ def main():
     for name, r in results.items():
         t_last = r.t_final
         u_ex, _ = exact(x, t_last)
-        if args.ic == "single":
+        if args.ic == "newton":
+            exact_here = (name in FULL_BPE) == newton.full_bpe and (name != "Vesi" or args.beta1 == args.beta2)
+        elif args.ic == "single":
             exact_here = name in FULL_BPE
         else:   # two-soliton (beta = 1 only) and good soliton: equation without u_xxtt; Vesi has no beta
             exact_here = name not in FULL_BPE and (args.ic == "good" and name == "Taylor v3"
                                                    or args.beta1 == args.beta2)
-        if exact_here:
+        if exact_here and args.ic == "newton":
+            note = "Newton solution of this equation at the same time; not exact, the difference checks both"
+        elif args.ic == "newton":
+            note = "NOT a solution of this equation: " + ("btExt > 0 needs Taylor v2 or the conservative scheme"
+                                                         if newton.full_bpe else "btExt = 0 needs Taylor v3 or Vesi")
+        elif exact_here:
             note = "exact solution of this equation"
         elif args.ic == "single":
             note = "NOT exact here: solves the full BPE with u_xxtt, see --help"

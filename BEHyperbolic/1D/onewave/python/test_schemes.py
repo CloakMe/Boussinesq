@@ -170,3 +170,38 @@ def test_solver_classes():
     a = TaylorV3Solver(-60, 60, 0.4, 0.01, 1.0, alpha=-3.0, verbose=False).run(u0, ut0)
     b = taylor_v3(-60, 60, 0.4, 0.01, 1.0, 1, 1, -3.0, u0, ut0, verbose=False)
     assert np.array_equal(a.u_end, b.u_end) and a.t_final == b.t_final == 1.0
+
+
+def test_newton_ic_scaling():
+    """ic_newton: a (p, q) file holding two non-interacting solitons of the Newton equation,
+    U = S(p) + S(q), becomes two solitons of the onewave equation: single_wave (btExt > 0, full
+    BPE, beta = btExt bt) or single_wave_good (btExt = 0), with c = v. Inside the square (spline)
+    and outside it (formula), u and u_T."""
+    import os, tempfile
+    from ic_2waves import single_wave, single_wave_good
+    from ic_newton import NewtonTwoWave
+    v, al, theta = 0.95, 3.0, 1.0
+    p = np.linspace(-40, 40, 201)
+    Pg, Qg = np.meshgrid(p, p, indexing="ij")
+    for bt_ext, bt1, bt2 in ((0.1, 1.0, 1.0), (0.3, 1.5, 2.0), (0.0, 1.0, 1.0), (0.0, 1.5, 2.0)):
+        bt = bt1 / bt2
+        A = -1.5 * (1 - v**2) / (theta * al)
+        s = np.sqrt(bt * (1 - v**2) / (4 * (1 - bt_ext * bt * v**2)))
+        U = A / np.cosh(s * Pg)**2 + A / np.cosh(s * Qg)**2
+        with tempfile.TemporaryDirectory() as d:
+            name = os.path.join(d, "pq.npz")
+            np.savez(name, p=p, U=U, bt_ext=bt_ext, v=v, delta=0.0, al=al, bt1=bt1, bt2=bt2, theta=theta)
+            ic = NewtonTwoWave(name)
+        assert ic.full_bpe == (bt_ext > 0) and ic.alpha == theta * al and not ic.assumed
+        X = np.linspace(-90, 90, 721) / ic.x_scale
+        for T in (0.0, 0.3 * ic.T_mirror, ic.T_mirror):
+            Ts = T + ic.t0 / ic.t_scale                      # time counted from the collision
+            if ic.full_bpe:
+                assert abs(ic.beta1 / ic.beta2 - bt_ext * bt) < 1e-15
+                r, l = (single_wave(sg * X, Ts, v, ic.alpha, ic.beta1, ic.beta2) for sg in (1, -1))
+            else:
+                assert ic.beta1 == ic.beta2 == 1.0
+                r, l = (single_wave_good(sg * X, Ts, v, ic.alpha, 1.0, 1.0) for sg in (1, -1))
+            u, uT = ic(X, T)
+            assert np.abs(u - r[0] - l[0]).max() < 1e-6 * abs(A)
+            assert np.abs(uT - r[1] - l[1]).max() < 1e-5 * np.abs(r[1]).max()
