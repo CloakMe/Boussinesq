@@ -1,0 +1,155 @@
+"""Driver, Python counterpart of TEST_BE1D.m (same defaults).
+
+    python run_test_be1d.py                               # Taylor v2, O(tau^4 + h^4)
+    python run_test_be1d.py --scheme conservative         # conservative scheme (BE1D_v3), O(tau^2 + h^2)
+    python run_test_be1d.py --scheme vesi                 # Vesi (BE1D_vesi), O(tau^2 + h^2)
+    python run_test_be1d.py --scheme taylor3              # Taylor v3 (BE1D_tv3), O(tau^4 + h^4), as TEST_BE1D.m runs it
+    python run_test_be1d.py --scheme taylor conservative vesi --no-plot
+
+Initial condition (--ic), as TEST_BE1D.m's ic_new switch:
+  two    (ic_new = true, default): the two-soliton of IC_2Waves.m (k1 = 1/3, k2 = -1/2). It solves the
+         equation WITHOUT u_xxtt (Vesi, Taylor v3).
+  single (ic_new = false): the soliton of u_ex.m / dudt_ex.m at x + shift (--c 3, --shift 30). It solves
+         the full BPE with u_xxtt (Taylor v2, conservative scheme).
+  good   (not in the MATLAB code): the soliton of the equation without u_xxtt,
+         3 (c^2 - beta)/(2 alpha beta) sech^2(sqrt(beta - c^2) (x + shift - c t)/2), c^2 < beta (--c 0.8,
+         --shift 30). Exact for Taylor v3, and for Vesi when beta = 1.
+Vesi also takes its second layer from the IC formula at t = tau. At the end the solution is compared
+with the same formula at t_end, as TEST_BE1D.m does; this is the true error only for the schemes
+whose equation the formula solves (marked in the output).
+"""
+import argparse
+
+import numpy as np
+
+from conservative_v3 import conservative_v3
+from taylor_v2 import taylor_v2
+from taylor_v3 import taylor_v3
+from vesi import vesi
+from ic_2waves import default_parameters, single_wave, single_wave_good, two_waves
+
+# which IC formula solves the equation of which scheme
+FULL_BPE = ("Taylor v2", "conservative v3")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--scheme", nargs="+", default=["taylor"], choices=("taylor", "conservative", "vesi", "taylor3"))
+    ap.add_argument("--start-x", type=float, default=-60.0)
+    ap.add_argument("--end-x", type=float, default=60.0)
+    ap.add_argument("--h", type=float, default=0.4)
+    ap.add_argument("--tau", type=float, default=0.01)
+    ap.add_argument("--t-end", type=float, default=10.0, help="t_interval in TEST_BE1D.m")
+    ap.add_argument("--beta1", type=float, default=1.0)
+    ap.add_argument("--beta2", type=float, default=1.0)
+    ap.add_argument("--alpha", type=float, default=-3.0)
+    ap.add_argument("--sigma", type=float, default=0.75, help="sgm (conservative and Vesi schemes)")
+    ap.add_argument("--h-order", type=int, default=4, choices=(2, 4), help="Taylor v3: hOrder")
+    ap.add_argument("--tau-order", type=int, default=4, choices=(2, 4), help="Taylor v3: tauOrder")
+    ap.add_argument("--matlab-derivatives", action="store_true",
+                    help="Taylor v3: u_ttt.. as in calc_der_sub.m (only O(tau); diverges at the defaults)")
+    ap.add_argument("--no-picard", action="store_true", help="Vesi: nonlinear term at the middle layer, no iteration")
+    ap.add_argument("--ic", default="two", choices=("two", "single", "good"),
+                    help="two-soliton, single soliton of the full BPE, or single soliton without u_xxtt")
+    ap.add_argument("--c", type=float, default=None,
+                    help="single soliton: c (default 3, speed c*sqrt(beta1/beta2)); good: speed (default 0.8)")
+    ap.add_argument("--shift", type=float, default=30.0, help="single soliton: u_ex(x + shift, t)")
+    ap.add_argument("--save", default="", help="save x, t, v, mass (and energy) to this .npz file")
+    ap.add_argument("--no-plot", action="store_true")
+    args = ap.parse_args()
+
+    P = default_parameters()
+    if args.ic == "two":
+        exact = lambda xx, t: two_waves(xx, t, **P)
+        ic_name = "IC_2Waves two-soliton"
+    elif args.ic == "single":
+        c = 3.0 if args.c is None else args.c
+        exact = lambda xx, t: single_wave(xx + args.shift, t, c, args.alpha, args.beta1, args.beta2)
+        ic_name = "u_ex single soliton"
+    else:
+        c = 0.8 if args.c is None else args.c
+        exact = lambda xx, t: single_wave_good(xx + args.shift, t, c, args.alpha, args.beta1, args.beta2)
+        ic_name = "single soliton without u_xxtt"
+    h = args.h
+    n = int(round((args.end_x - args.start_x) / h)) + 1
+    x = args.start_x + h * np.arange(n)
+    u0, ut0 = exact(x, 0.0)
+    common = dict(start_x=args.start_x, end_x=args.end_x, h=h, tau=args.tau, t_end=args.t_end,
+                  beta1=args.beta1, beta2=args.beta2, alpha=args.alpha, u_t0=u0, dudt_t0=ut0)
+
+    results = {}
+    if "taylor" in args.scheme:
+        results["Taylor v2"] = taylor_v2(**common)
+    if "conservative" in args.scheme:
+        results["conservative v3"] = conservative_v3(sigma=args.sigma, **common)
+    if "vesi" in args.scheme:
+        u1, _ = exact(x, args.tau)
+        results["Vesi"] = vesi(start_x=args.start_x, end_x=args.end_x, h=h, tau=args.tau, sigma=args.sigma,
+                               t_end=args.t_end, alpha=args.alpha, u_t0=u0, u_t1=u1,
+                               picard=not args.no_picard)
+
+    if "taylor3" in args.scheme:
+        results["Taylor v3"] = taylor_v3(h_order=args.h_order, tau_order=args.tau_order,
+                                         derivatives="matlab" if args.matlab_derivatives else "exact", **common)
+
+    t_last = None
+    for name, r in results.items():
+        t_last = r.t_final
+        u_ex, _ = exact(x, t_last)
+        if args.ic == "single":
+            exact_here = name in FULL_BPE
+        else:   # two-soliton (beta = 1 only) and good soliton: equation without u_xxtt; Vesi has no beta
+            exact_here = name not in FULL_BPE and (args.ic == "good" and name == "Taylor v3"
+                                                   or args.beta1 == args.beta2)
+        if exact_here:
+            note = "exact solution of this equation"
+        elif args.ic == "single":
+            note = "NOT exact here: solves the full BPE with u_xxtt, see --help"
+        else:
+            note = "NOT exact here: solves the equation without u_xxtt (or beta != 1), see --help"
+        print(f"\n{name}: t = {t_last:g}")
+        print(f"  |u_ex - u_h|_L2  = {h * np.linalg.norm(r.u_end - u_ex):.10f}   (u_ex: {ic_name}, {note})")
+        print(f"  |u_ex - u_h|_Inf = {np.abs(r.u_end - u_ex).max():.10f}")
+        print(f"  mass h*sum(v): {r.mass[0]:.10f} -> {r.mass[-1]:.10f} (max change {np.ptp(r.mass):.2e})")
+        if r.energy is not None and r.energy.size:
+            print(f"  energy: {r.energy[0]:.12f}, max change {np.ptp(r.energy):.2e} "
+                  f"(relative {np.ptp(r.energy) / abs(r.energy[0]):.1e})")
+    if "Taylor v2" in results and "conservative v3" in results:
+        a, b = results["Taylor v2"], results["conservative v3"]
+        print(f"\n|Taylor v2 - conservative v3|_Inf at t = {t_last:g}: {np.abs(a.u_end - b.u_end).max():.3e}")
+
+    if args.save:
+        out = {}
+        keys = {"Taylor v2": "taylor", "conservative v3": "conservative", "Vesi": "vesi", "Taylor v3": "taylor3"}
+        for name, r in results.items():
+            key = keys[name]
+            out.update({f"{key}_t": r.t, f"{key}_v": r.v, f"{key}_mass": r.mass})
+            if r.energy is not None:
+                out[f"{key}_energy"] = r.energy
+        np.savez(args.save, x=x, **out)
+        print(f"saved {args.save}")
+
+    if not args.no_plot:
+        import matplotlib.pyplot as plt
+        fig, ax = plt.subplots(2, 2, figsize=(12, 8))
+        ax[0, 0].plot(x, u0, "g", label="u"); ax[0, 0].plot(x, ut0, "b", label="du/dt")
+        ax[0, 0].set_title("Initial condition"); ax[0, 0].legend()
+        r = next(iter(results.values()))
+        m = ax[0, 1].pcolormesh(x, r.t, r.v.T, shading="auto"); fig.colorbar(m, ax=ax[0, 1])
+        ax[0, 1].set_xlabel("x"); ax[0, 1].set_ylabel("t"); ax[0, 1].set_title(next(iter(results)))
+        u_ex, _ = exact(x, t_last)
+        for name, r in results.items():
+            ax[1, 0].plot(x, r.u_end, label=name)
+        ax[1, 0].plot(x[::10], u_ex[::10], "bo", label=ic_name)
+        ax[1, 0].set_title(f"t = {t_last:g}"); ax[1, 0].legend()
+        for name, r in results.items():
+            ax[1, 1].plot(r.t, r.mass - r.mass[0], label=f"mass, {name}")
+            if r.energy is not None and r.energy.size:
+                ax[1, 1].plot(r.t, r.energy - r.energy[0], label=f"energy, {name}")
+        ax[1, 1].set_xlabel("t"); ax[1, 1].set_title("change of the discrete integrals"); ax[1, 1].legend()
+        fig.tight_layout()
+        plt.show()
+
+
+if __name__ == "__main__":
+    main()
