@@ -152,7 +152,7 @@ class BoussinesqPQNewtonSolver:
     BOUNDARIES = ("mirror", "soliton", "asymptotic")
 
     def __init__(self, n, h, v, bt1, bt2, al, bt_ext, theta=1.0, accuracy=2, symmetric=True,
-                 boundary="mirror", delta=0.0, ghost="mirror"):
+                 boundary="mirror", delta=0.0, ghost="mirror", border=1):
         """boundary = 'mirror': mirror on all sides, corner (L, L) anchored to the soliton tails.
         boundary = 'soliton': U is prescribed on all four sides as the BPE solitons
         S(p + delta*sign(q)) + S(q + delta*sign(p)) (2*delta = phase shift, see soliton_boundary);
@@ -162,7 +162,13 @@ class BoussinesqPQNewtonSolver:
         on btExt, so set_bt_ext rebuilds the operators.
         ghost = 'mirror' or 'asymptotic': the values beyond the sides that the stencils near them
         use, reflected or continued as for boundary='asymptotic' (which always uses the latter).
-        ghost='asymptotic' with boundary='soliton' is the accurate closure of the soliton sides."""
+        ghost='asymptotic' with boundary='soliton' is the accurate closure of the soliton sides.
+        border (boundary='soliton' only): number of outer rows on each side whose values are fixed.
+        With border > the stencil half-width (3 for accuracy 4, 2 for accuracy 2), the ghost rule is
+        never used by a free equation: the outer border-1 rows act as given ghost values (e.g. from a
+        time-stepping run, compare_ts_newton.py --ghost ts); set fixed_values after construction."""
+        if border < 1 or (border > 1 and boundary != "soliton"):
+            raise ValueError("border > 1 needs boundary='soliton'")
         if ghost not in ("mirror", "asymptotic"):
             raise ValueError("ghost must be 'mirror' or 'asymptotic'")
         self.ghost = "asymptotic" if boundary == "asymptotic" else ghost
@@ -195,7 +201,7 @@ class BoussinesqPQNewtonSolver:
         if boundary != "soliton":
             mask[-1, -1] = True
         else:
-            mask[0, :] = mask[-1, :] = mask[:, 0] = mask[:, -1] = True
+            mask[:border, :] = mask[-border:, :] = mask[:, :border] = mask[:, -border:] = True
         fixed_r = np.unique(orbit[mask.ravel(order="F")])
         self.orbit, self.fixed_r_idx = orbit, fixed_r   # node -> reduced index; reduced side indices
         self.fixed = np.flatnonzero(np.isin(orbit, fixed_r))     # full-grid nodes

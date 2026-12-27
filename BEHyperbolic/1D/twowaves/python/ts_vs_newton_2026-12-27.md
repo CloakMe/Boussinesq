@@ -1,0 +1,176 @@
+# Two waves: pq Newton vs causal time stepping (2026-12-26/27)
+
+## Goal
+
+Compare the (p, q) Newton solution of the two-wave collision with direct time stepping
+(`bpe_timestep.py`, Fourier pseudospectral + RK4). Check whether the time stepping makes sense for
+two waves. Get Newton solutions for btExt in [0.2, 1.0], ideally up to 1.0, and compare both at the
+same btExt.
+
+Default parameters: k = 0.3 (`--c 0.2862`), v = 0.95393, bt = 1, al = 3, theta = 1. The soliton
+amplitude is |A| = 0.045 for every btExt. The width parameter s grows from 0.15 at btExt = 0 to 0.5 at
+btExt = 1, so the waves get sharper as btExt grows.
+
+The script is `python/compare_ts_newton.py`, with modes `validate`, `phase`, `compare`, `newton` and
+`residual`. Every number below comes from it or from its scratch predecessor.
+
+## 1. Earlier steps in this dialogue
+
+### Large box, L = 110
+
+Command:
+
+    run_pq.py --L 110 --h 0.4 --bt-ext 0.05 --continuation --cont-step 0.0125 --ghost asymptotic
+
+- It reached btExt = 0.05, but took 772 s.
+- The first steps of 0.0125 and 0.00625 failed. These steps had passed at L = 40: a larger box
+  puts the resonances closer together in btExt.
+- The far field carries a standing radiation of 2-9e-5 that does not decay with distance.
+- That radiation comes from the time symmetry the pq solver imposes: a time-symmetric solution must
+  hold incoming + outgoing radiation.
+
+### Reproducing the saved L = 40 files
+
+- A direct jump from btExt = 0 to 0.2 fails, and so does a jump from 0.2 to 0.5.
+- `pq_bt020_re.npz` and `pq_bt050_re.npz` were saved from those failed runs: `run_pq.py` saves even
+  when Newton fails.
+- The chain below reproduces the three files exactly (mirror ghosts, the old default):
+
+      run_pq.py --bt-ext 0.1 --consistent-phase --save pq_bt010.npz
+      run_pq.py --start pq_bt010.npz --bt-ext 0.2 --consistent-phase --save pq_bt020.npz
+      run_pq.py --start pq_bt020.npz --bt-ext 0.5 --continuation --consistent-phase --save pq_bt050.npz
+
+- Along the third step δ went 0.519 → 0.397 → 0.421 → 0.446 → 0.437 → 0.436 → 0.417 → 0.336.
+  That non-monotone path already suggested a resonance branch.
+
+## 2. Tries to push Newton towards btExt = 1
+
+| Try | Result |
+|---|---|
+| Continuation with `--consistent-phase`, from `pq_bt050.npz` to 1.0 (L = 40) | **Failed.** δ: 0.48, 0.66, 0.33, -0.12, -0.20, then -22.4 (max\|U\| = 0.17) at 0.6618; step below 1e-4 (382 s). |
+| Newton started from the time-symmetrised causal solution, pure-soliton sides, btExt = 0.2 | **Worked.** Converged in 1-3 iterations for all 4 variants (mirror or asymptotic ghosts, δ fixed or consistent); within 1.6-2.4e-4 of time stepping. |
+| Same, btExt = 0.5 | **Converged but wrong.** Mirror ghosts stall at L = 30, 40, 50 and converge at 60; asymptotic ghosts converge, but Newton moves 1.3e-3 (L = 30), 3.1-3.4e-3 (L = 40), 1.3e-3 (L = 50) or 1.8e-3 (L = 60) away from time stepping. The gap depends on L and does not shrink as L grows: a box effect. |
+| Same, btExt = 1.0 | **Failed.** Stalls, or reaches a solution 4.8e-3 to 2.4e-2 away from time stepping. |
+| Sides prescribed from the time-symmetrised causal solution (`--sides ts`), btExt = 0.2 and 0.5 | **Worked.** Converged in 1-2 iterations, within 2e-6 (0.2) and 1.5e-5 (0.5) of the guess, the same at L = 40 and 50. |
+| `--sides ts`, btExt = 1.0, h = 0.4 | **Failed or inaccurate.** Stalls at L = 30 and 50; at L = 40 it converges but moves 9e-4. Cause: the grid is too coarse for s = 0.5 (see 3.4). |
+| `--sides ts`, btExt = 1.0, h = 0.2, L = 30 | **Worked.** Converged in 2 iterations, within 2.3e-5 of the guess. |
+| `--sides ts --ghost ts` (ghost rows beyond the sides also from time stepping), btExt = 1.0, h = 0.2, L = 30 and 40 | **Worked, small gain.** The residual of the guess drops 8× (1.4e-4 to 1.7e-5): the asymptotic ghost rule did not fit the radiation. But Newton still moves 2.2e-5 (L = 30) and 6.1e-5 (L = 40) from the guess, against 2.3e-5 and 6.4e-5 with asymptotic ghosts. The correction lies in the interior, so the ghost rule was not the main source; it is the error of the time symmetrisation (exact only for linear waves), slightly amplified by the box. |
+| Pure-soliton sides, btExt = 1.0, h = 0.2, L = 30 | Converges, but 3.6e-3 away from time stepping. |
+
+## 3. Checks of the time stepper (`compare_ts_newton.py validate`, `phase`, `residual`)
+
+### 3.1 Exact checks
+
+- **Single BPE soliton, error after t = 60:**
+  - btExt = 0.05: 1.7e-12
+  - btExt = 0.5: 2.0e-10
+  - btExt = 1: 1.2e-7
+
+  Halving dt reduces the error 16×, i.e. RK4 order 4.
+- **Exact good-Boussinesq two-soliton (btExt = 0), from t = -50 through the collision:** error
+  1e-13 throughout.
+
+### 3.2 Conservation during the two-wave collision
+
+The energy is
+
+    E = 1/2 <Ut, (-d2)^-1 (1 - btExt d2) Ut> + 1/2|U|^2 + |Ux|^2/(2 bt) + gamma/(3 bt) int U^3
+
+- Relative energy drift up to t = 160: 1e-11 (btExt = 0.05), 1e-10 (0.5), 4e-7 (1.0, RK4, shrinks with dt).
+- Mass is conserved to 1e-13.
+- The sponge has not absorbed anything up to that time.
+
+### 3.3 Physics of the outgoing waves
+
+- The collision is inelastic, as expected for a non-integrable equation: the outgoing amplitude is
+  0.044997 (btExt = 0.1) and 0.044914 (btExt = 1.0), against 0.045006 incoming.
+- So the outgoing waves are slightly faster (v = 0.95394 and 0.95403).
+- The phase shift, measured with a fixed-speed centre fit and averaged over t = 30-160, falls smoothly:
+
+  | btExt | 0 | 0.05 | 0.1 | 0.2 | 0.3 | 0.5 | 0.7 | 1.0 |
+  |---|---|---|---|---|---|---|---|---|
+  | phase shift | -1.173 | -1.145 | -1.109 | -1.035 | -0.965 | -0.836 | -0.654 | -0.26 |
+
+- The value wobbles in time (std 0.001 at btExt = 0.1, 0.02 at btExt = 1.0) because radiation rides
+  on the soliton. So the phase shift is only defined to about that accuracy.
+- Its slight negative drift in time is a bias of the fixed-speed fit, not a real slowing: the
+  amplitude says the outgoing waves are faster.
+
+### 3.4 Both methods solve the same equation
+
+The causal solution, put into Newton's difference equations at interior nodes, leaves a residual of:
+
+| btExt | h = 0.4 | h = 0.2 | ratio |
+|---|---|---|---|
+| 0.2 | 3.9e-7 | 2.5e-8 | 15.6 |
+| 0.5 | 1.2e-6 | 8.0e-8 | 15.4 |
+| 1.0 | 1.9e-4 | 1.4e-5 | 13.4 |
+
+That is the O(h^4) truncation error. At btExt = 1, h = 0.4 is too coarse for s = 0.5.
+
+## 4. Newton vs time stepping (`compare_ts_newton.py compare`, `newton`)
+
+| Newton solution | max\|U_N - U_ts\| | Phase shift, Newton (-2δ) / time stepping |
+|---|---|---|
+| `big_L110.npz`, btExt 0.05, δ fixed at the btExt = 0 value | 3.2e-4 | -1.173 / -1.143 |
+| `pq_bt010.npz`, btExt 0.1 | 1.6e-4 | -1.115 / -1.110 |
+| `pq_bt020.npz`, btExt 0.2 | 2.0e-4 | -1.037 / -1.041 |
+| `pq_bt050.npz`, btExt 0.5 | **3.2e-3** | **-0.671** / -0.809 |
+| btExt 0.5, `--sides ts`, L = 40 and 50 | 2.6e-4 (= max\|U_ts - sym(U_ts)\|) | -0.809 (from time stepping) |
+| btExt 1.0, `--sides ts`, L = 30, h = 0.2 | 8.2e-4 (= max\|U_ts - sym(U_ts)\| 8.1e-4) | -0.212 (from time stepping) |
+
+The remaining difference with `--sides ts` is exactly the time asymmetry of the causal solution: its
+outgoing radiation against the incoming + outgoing radiation of the symmetric solution. It is not an
+error of either method.
+
+## 5. Conclusions
+
+1. **The time stepper is sound for two waves:**
+   - It is exact on known solutions and conserves energy and mass.
+   - It satisfies the pq difference equations to O(h^4).
+   - It gives a smooth, physically sensible phase shift and a small amplitude loss.
+
+   It is the reference.
+2. **Newton with pure-soliton sides agrees with time stepping up to btExt = 0.2:** to about 2e-4,
+   i.e. 0.2% of the amplitude, and to about 0.5% in phase shift.
+3. **Above btExt = 0.2, the pure-soliton side condition is what breaks Newton.**
+   - The true time-symmetric solution differs from pure solitons on the sides by 1.3e-4 (btExt = 0.5)
+     and 4-5e-4 (btExt = 1).
+   - The near-resonant box amplifies that mismatch 10-20×, so the Newton solution depends on L.
+   - At btExt = 1 there is an extra reason: for bt = 1 the linear waves travel at exactly speed 1,
+     the solitons at 0.954. The radiation stays glued to each soliton (about 2 units ahead at the
+     sides of an L = 40 box) and reaches the sides with it.
+4. **`pq_bt050.npz` (δ = 0.336) is not physical:** a resonance branch. The physical phase shift at
+   0.5 is about -0.81 to -0.84, i.e. δ ≈ 0.41.
+5. **With side values taken from time stepping, Newton converges in 1-2 iterations up to btExt = 1**
+   (needs h = 0.2 there). It is L-independent and consistent with time stepping to 1e-5.
+6. **For btExt near 1 the grid must resolve s = 0.5:** use h = 0.2, or s·h ≤ 0.1.
+
+## 6. Commands
+
+From `twowaves/python`:
+
+    py -3.14 compare_ts_newton.py validate
+    py -3.14 compare_ts_newton.py phase --bt-ext 0.05,0.1,0.2,0.5,1
+    py -3.14 compare_ts_newton.py compare pq_bt020.npz
+    py -3.14 compare_ts_newton.py newton --bt-ext 0.5 --L 40,50 --sides ts
+    py -3.14 compare_ts_newton.py newton --bt-ext 0.5 --L 40 --sides soliton
+    py -3.14 compare_ts_newton.py residual --bt-ext 1 --L 30 --h 0.4,0.2
+    py -3.14 compare_ts_newton.py newton --bt-ext 1 --L 30 --h 0.2 --sides ts --save nts_b{bt}_L{L}_h{h}.npz
+    py -3.14 compare_ts_newton.py newton --bt-ext 1 --L 30,40 --h 0.2 --sides ts --ghost ts
+
+Each command takes 5-60 s.
+
+The same options can be chosen in a GUI: `py -3.14 gui_launcher.py` in `BEHyperbolic/1D`. It builds a
+form for every onewave and twowaves starter from the script's own argparse options.
+
+## 7. Open points
+
+- **`--sides ts` is not a pure Newton result:** the side data come from time stepping. A pure Newton
+  method for high btExt would need side conditions that let the radiation through. Exact transparent
+  conditions for a dispersive equation are nonlocal.
+- **`run_pq.py` saves the file even when Newton fails.** Refusing to save, or marking the file as not
+  converged, would prevent mistakes like `pq_bt020_re.npz` and `pq_bt050_re.npz`.
+- **The amplitude of the outgoing radiation as a function of btExt** (about 2e-5 at btExt = 0.1 up to
+  about 8e-4 at btExt = 1, measured as the soliton misfit) would be a cleaner measure of how inelastic
+  the collision is than the phase shift.
