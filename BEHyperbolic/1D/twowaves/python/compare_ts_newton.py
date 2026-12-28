@@ -14,10 +14,25 @@ Modes (run from twowaves/python):
     py -3.14 compare_ts_newton.py compare pq_bt020.npz            # a run_pq.py --save file vs time stepping
     py -3.14 compare_ts_newton.py newton --bt-ext 0.5 --sides ts  # Newton started from time stepping
     py -3.14 compare_ts_newton.py residual --bt-ext 1 --h 0.4,0.2 # time stepping in the pq equations
+    py -3.14 compare_ts_newton.py runge --bt-ext 1 --L 20         # causal Newton on h = 0.4, 0.2, 0.1
+    py -3.14 compare_ts_newton.py box FILE --L 20,30,40           # causal Newton on smaller boxes vs FILE
+    py -3.14 compare_ts_newton.py box --bt-ext 1 --h 0.2 --L 20,30,40   # ... vs the largest of them
 
 newton: the starting guess is the time-symmetrised causal solution on the pq grid. --sides soliton keeps
 the usual pure-soliton side values (as run_pq.py), --sides ts replaces them by the symmetrised causal
-values. See ../ts_vs_newton_2026-12-27.md for the results.
+values. With --symmetry x (or none) Newton is not forced to be even in t: the guess and the --sides ts
+values are then the causal solution itself, so Newton should return the causal solution.
+--sides causal is boundary='causal' of the solver: pure incoming solitons on the past sides, the future
+sides free (nothing from time stepping but the starting guess); symmetry x.
+
+runge and box check the solution of boundary='causal' (as run_pq.py --boundary causal: direct solve from
+the good-Boussinesq two-soliton), with the incoming waves at the same position (--position) in every run.
+runge: --h must be a list in which each step is half of the one before (default 0.4,0.2,0.1), one --L.
+It prints, in the collision region |p|, |q| < --region and outside it, the differences between successive
+grids and their ratio (16 for 4th order), and the residual of the time-stepping solution in the difference
+equations on each grid. box: each --L against a reference on the common square, the reference being FILE
+(a run_pq.py --boundary causal --save file, which also sets btExt, h and the position) or the largest --L.
+See ts_vs_newton_2026-12-27.md for the results.
 """
 import argparse
 import time
@@ -27,7 +42,8 @@ import numpy as np
 from scipy.optimize import minimize_scalar
 
 from bpe_timestep import BPETimeStepper
-from pq_solver import BoussinesqPQNewtonSolver, bpe_soliton, solve_consistent_phase, two_soliton_pq
+from pq_solver import (BoussinesqPQNewtonSolver, bpe_soliton, fit_wave_centre, solve_consistent_phase,
+                       two_soliton_pq)
 
 
 @dataclass
@@ -221,7 +237,12 @@ def mode_compare(su, a):
           f" before t<0 {np.abs(D[Tg < 0]).max():.2e}, after {np.abs(D[Tg > 0]).max():.2e}; "
           f"max|U| newton {np.abs(Upq).max():.5f}, ts {np.abs(Uts).max():.5f}")
     shift = measure_shift(su, b, (30.0, max(50.0, L / su.v)))
-    print(f"  phase shift: newton {-2 * delta:+.5f} (-2 delta), time stepping {shift:+.5f}")
+    if "boundary" in d and str(d["boundary"]) == "causal":   # delta = incoming position; fit the outgoing wave
+        j = len(p) - 1 - int(round(5.0 / h))
+        c = fit_wave_centre(p, Upq[:, j], su.v, su.bt, b, su.gamma)[0]
+        print(f"  phase shift: newton {c - delta:+.5f} (wave centre on q = L - 5), time stepping {shift:+.5f}")
+    else:
+        print(f"  phase shift: newton {-2 * delta:+.5f} (-2 delta), time stepping {shift:+.5f}")
 
 
 def mode_newton(su, a):
@@ -235,10 +256,13 @@ def mode_newton(su, a):
                 w = (3 if a.accuracy == 4 else 2) if a.ghost == "ts" else 0
                 p, Tg, Uts, dt, el = ts_on_pq_grid(su, b, L + w * h, h, delta)
                 n = len(p)
+                if a.sides == "causal":
+                    kw = dict(boundary="causal")
+                else:
+                    kw = dict(boundary="soliton", ghost="mirror" if a.ghost == "ts" else a.ghost, border=w + 1)
                 s = BoussinesqPQNewtonSolver(n, h, su.v, a.bt1, a.bt2, a.al, b, a.theta, accuracy=a.accuracy,
-                                             boundary="soliton", delta=delta,
-                                             ghost="mirror" if a.ghost == "ts" else a.ghost, border=w + 1)
-                Ug = s.symmetrize(Uts)
+                                             delta=delta, symmetry=a.symmetry, **kw)
+                Ug = s.symmetrize(Uts)                  # the guess: Uts projected on the imposed symmetries
                 pure = s.fixed_values.copy()
                 if a.sides == "ts":
                     s.fixed_values = s._vec(Ug)[s.fixed]
@@ -253,16 +277,23 @@ def mode_newton(su, a):
                     cut = (slice(w, n - w), slice(w, n - w))
                     p, Uts, Ug = p[w:n - w], Uts[cut], Ug[cut]
                     r.U = r.U[cut]
-                print(f"btExt={b:g} L={L:g} h={h:g} sides={a.sides} ghost={a.ghost}: time-stepping shift {shift:+.5f}, "
+                print(f"btExt={b:g} L={L:g} h={h:g} sides={a.sides} ghost={s.ghost if a.sides == 'causal' else a.ghost} symmetry={a.symmetry} "
+                      f"({s.reps.size} unknowns): time-stepping shift {shift:+.5f}, "
                       f"|ts sides - pure solitons| {side_diff:.1e}, ||G(guess)|| {G0:.1e}")
                 print(f"   Newton: {r.message} ({time.perf_counter() - t1:.0f}s), delta {delta:.5f}; "
                       f"max|U_newton - U_ts| {np.abs(r.U - Uts).max():.2e}, max|U_newton - sym(U_ts)| "
-                      f"{np.abs(r.U - Ug).max():.2e}, max|U_ts - sym(U_ts)| {np.abs(Uts - Ug).max():.2e}")
+                      f"{np.abs(r.U - Ug).max():.2e}, max|U_ts - sym(U_ts)| {np.abs(Uts - Ug).max():.2e}; "
+                      f"t-asymmetry max|U - U^T|: Newton {np.abs(r.U - r.U.T).max():.2e}, ts {np.abs(Uts - Uts.T).max():.2e}")
+                if a.sides == "causal":
+                    j = n - 1 - int(round(5.0 / h))
+                    cn, ct = (fit_wave_centre(p, W[:, j], su.v, su.bt, b, su.gamma)[0] for W in (r.U, Uts))
+                    print(f"   phase shift from the wave centre on q = L - 5: Newton {cn - delta:+.5f}, "
+                          f"time stepping {ct - delta:+.5f}")
                 if a.save:
                     name = a.save.format(bt=b, L=L, h=h)
                     np.savez(name, p=p, U=r.U, U0=Ug, Uts=Uts, bt_ext=b, delta=delta,
-                             residual_inf=np.array(r.residual_inf), boundary="soliton", ghost=a.ghost,
-                             sides=a.sides, converged=r.converged, v=su.v, al=a.al, bt1=a.bt1, bt2=a.bt2, theta=a.theta)
+                             residual_inf=np.array(r.residual_inf), boundary=s.boundary, ghost=a.ghost,
+                             sides=a.sides, symmetry=a.symmetry, converged=r.converged, v=su.v, al=a.al, bt1=a.bt1, bt2=a.bt2, theta=a.theta)
                     print(f"   saved {name}")
 
 
@@ -283,17 +314,130 @@ def mode_residual(su, a):
                   f"(linear terms up to {np.abs(s._A_base @ s._vec(Uts)).max():.1e})")
 
 
+def incoming_position(su):
+    """Position of the incoming waves used when none is given: the good-Boussinesq half phase shift
+    (the same number on every grid, unlike the grid-dependent fit of run_pq.py)."""
+    p = np.linspace(-40.0, 40.0, 801)
+    return -fit_wave_centre(p, two_soliton_pq(p, 40.0, su.v, su.bt, su.gamma), su.v, su.bt, 0.0, su.gamma)[0]
+
+
+def causal_solve(su, a, b, L, h, pos):
+    """Newton with boundary='causal' on [-L, L]^2, started from the good-Boussinesq two-soliton."""
+    n = int(round(2 * L / h)) + 1
+    s = BoussinesqPQNewtonSolver(n, h, su.v, a.bt1, a.bt2, a.al, b, a.theta, accuracy=a.accuracy,
+                                 boundary="causal", delta=pos)
+    P, Q = np.meshgrid(s.p, s.p, indexing="ij")
+    t = time.perf_counter()
+    r = s.solve(two_soliton_pq(P, Q, su.v, su.bt, su.gamma), verbose=False, eps=a.eps)
+    return s, P, Q, r, time.perf_counter() - t
+
+
+def mode_runge(su, a):
+    L, hs = a.L[0], a.h
+    if len(hs) < 2 or any(not np.isclose(h0, 2 * h1) for h0, h1 in zip(hs, hs[1:])):
+        raise SystemExit("runge: --h must list at least two steps, each half of the one before")
+    if not np.isclose(2 * L / hs[0], round(2 * L / hs[0])):
+        raise SystemExit("runge: 2L must be a multiple of the largest h")
+    pos = a.position if a.position is not None else incoming_position(su)
+    for b in a.bt_ext:
+        print(f"btExt={b:g}, L={L:g}, incoming waves at {pos:.5f}; collision region |p|, |q| < {a.region:g}")
+        U, res = [], []
+        for h in hs:
+            s, P, Q, r, el = causal_solve(su, a, b, L, h, pos)
+            n = s.n
+            _, _, Uts, _, _ = ts_on_pq_grid(su, b, L, h, pos)
+            s0 = BoussinesqPQNewtonSolver(n, h, su.v, a.bt1, a.bt2, a.al, b, a.theta, accuracy=a.accuracy,
+                                          boundary="soliton", symmetry="none")
+            R = np.abs(s0.residual(Uts))
+            inner = np.zeros((n, n), bool)
+            inner[5:-5, 5:-5] = True                      # stencils inside the square
+            coll = (np.abs(P) < a.region) & (np.abs(Q) < a.region)
+            res.append((R[inner & coll].max(), R[inner & ~coll].max()))
+            U.append(r.U)
+            print(f"  h={h:g}: Newton {r.message}, ||G|| {r.residual_inf[-1]:.1e} ({el:.0f}s); "
+                  f"max|U_newton - U_ts| {np.abs(r.U - Uts).max():.2e}; residual of U_ts: collision region "
+                  f"{res[-1][0]:.2e}, elsewhere {res[-1][1]:.2e}", flush=True)
+            if not r.converged:
+                print("  not converged: the differences below are not meaningful")
+        n0 = U[0].shape[0]
+        p0 = (np.arange(n0) - (n0 - 1) / 2) * hs[0]
+        P, Q = np.meshgrid(p0, p0, indexing="ij")
+        coll = (np.abs(P) < a.region) & (np.abs(Q) < a.region)
+        # differences of successive grids on the nodes of the coarsest one
+        D = [np.abs(U[i][::2**i, ::2**i] - U[i + 1][::2**(i + 1), ::2**(i + 1)]) for i in range(len(hs) - 1)]
+        for name, m in (("collision region", coll), ("elsewhere", ~coll)):
+            d = [x[m].max() for x in D]
+            i = D[0][m].argmax()
+            print(f"  Runge, {name}: max|U_h - U_h/2| " + ", ".join(f"{x:.2e}" for x in d)
+                  + (", ratio " + ", ".join(f"{x / y:.1f}" for x, y in zip(d, d[1:])) if len(d) > 1 else "")
+                  + f"; largest at (p, q) = ({P[m][i]:.1f}, {Q[m][i]:.1f})")
+        for k, name in enumerate(("collision region", "elsewhere")):
+            print(f"  residual of U_ts, {name}: ratio " + ", ".join(f"{x[k] / y[k]:.1f}" for x, y in zip(res, res[1:])))
+
+
+def mode_box(su, a):
+    inset = 5.0
+    if a.file:
+        d = np.load(a.file, allow_pickle=True)
+        if "boundary" not in d or str(d["boundary"]) != "causal":
+            raise SystemExit(f"box: {a.file} is not a --boundary causal file")
+        p_ref, U_ref, h, pos = d["p"], d["U"], float(d["p"][1] - d["p"][0]), float(d["delta"])
+        cases = [(float(d["bt_ext"]), p_ref, U_ref, f"{a.file} (L = {p_ref[-1]:g})")]
+        Ls = sorted(a.L)
+    else:
+        h, pos = a.h[0], a.position if a.position is not None else incoming_position(su)
+        Ls = sorted(a.L)[:-1]
+        if not Ls:
+            raise SystemExit("box: give at least two values of --L, or a file")
+        cases = []
+        for b in a.bt_ext:
+            s, _, _, r, el = causal_solve(su, a, b, max(a.L), h, pos)
+            print(f"btExt={b:g} L={max(a.L):g} h={h:g} (reference): Newton {r.message} ({el:.0f}s)", flush=True)
+            cases.append((b, s.p, r.U, f"L = {max(a.L):g}"))
+    for b, p_ref, U_ref, ref in cases:
+        print(f"btExt={b:g}, h={h:g}, incoming waves at {pos:.5f}; differences from {ref} on the common square")
+        n_ref = len(p_ref)
+        for L in Ls:
+            if L >= p_ref[-1] - 1e-9:
+                print(f"  L={L:g}: not smaller than the reference, skipped")
+                continue
+            s, P, Q, r, el = causal_solve(su, a, b, L, h, pos)
+            n = s.n
+            k = (n_ref - n) // 2
+            if not np.allclose(p_ref[k:k + n], s.p, rtol=0, atol=1e-9 * p_ref[-1]):
+                print(f"  L={L:g}: its nodes are not nodes of the reference grid, skipped")
+                continue
+            D = np.abs(r.U - U_ref[k:k + n, k:k + n])
+            i = D.argmax()
+            j = int(round(inset / h))
+            c = fit_wave_centre(s.p, r.U[:, -1 - j], su.v, su.bt, b, su.gamma)[0]
+            c_ref = fit_wave_centre(p_ref, U_ref[:, k + n - 1 - j], su.v, su.bt, b, su.gamma)[0]
+            coll = (np.abs(P) < a.region) & (np.abs(Q) < a.region)
+            print(f"  L={L:g}: Newton {r.message} ({el:.0f}s); max difference {D.max():.2e} at (p, q) = "
+                  f"({P.flat[i]:.1f}, {Q.flat[i]:.1f}), in the collision region {D[coll].max():.2e}; wave centre on "
+                  f"q = L - {inset:g}: {c:+.5f} (reference on the same line {c_ref:+.5f})", flush=True)
+
+
 def main():
     floats = lambda s: [float(v) for v in s.split(",")]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=("validate", "phase", "compare", "newton", "residual"))
-    ap.add_argument("file", nargs="?", help="compare: a run_pq.py --save file")
+    ap.add_argument("mode", choices=("validate", "phase", "compare", "newton", "residual", "runge", "box"))
+    ap.add_argument("file", nargs="?", help="compare: a run_pq.py --save file; box: optional reference file")
     ap.add_argument("--bt-ext", type=floats, default=None, help="comma-separated list")
-    ap.add_argument("--L", type=floats, default=[40.0], help="newton, residual: half side of the pq square")
-    ap.add_argument("--h", type=floats, default=[0.4], help="newton, residual: pq grid step(s)")
-    ap.add_argument("--sides", choices=("soliton", "ts"), default="ts", help="newton: side values")
+    ap.add_argument("--L", type=floats, default=None,
+                    help="half side of the pq square; newton, residual: default 40; runge: 20; box: list, default 20,30,40")
+    ap.add_argument("--h", type=floats, default=None,
+                    help="pq grid step(s); newton, residual: default 0.4; runge: default 0.4,0.2,0.1; box: 0.2")
+    ap.add_argument("--position", type=float, default=None,
+                    help="runge, box: position of the incoming waves (default: the good-Boussinesq half phase shift)")
+    ap.add_argument("--region", type=float, default=8.0, help="runge, box: the collision region is |p|, |q| < this")
+    ap.add_argument("--sides", choices=("soliton", "ts", "causal"), default="ts",
+                    help="newton: side values; causal = incoming solitons on the past sides, future sides free")
     ap.add_argument("--ghost", choices=("mirror", "asymptotic", "ts"), default="asymptotic",
                     help="newton: ghost values beyond the sides; ts = from time stepping (needs --sides ts)")
+    ap.add_argument("--symmetry", choices=BoussinesqPQNewtonSolver.SYMMETRIES, default=None,
+                    help="newton: symmetries imposed on the solution; x = even in x only, so it may differ "
+                         "between t < 0 and t > 0 (default xt; x with --sides causal)")
     ap.add_argument("--consistent-phase", action="store_true", help="newton (sides soliton): fit delta and re-solve")
     ap.add_argument("--shift", type=float, default=None, help="phase shift to use instead of measuring it")
     ap.add_argument("--accuracy", type=int, default=4, choices=(2, 4))
@@ -307,17 +451,25 @@ def main():
     a = ap.parse_args()
     if a.bt_ext is None:
         a.bt_ext = {"validate": [0.05, 0.5, 1.0], "phase": [0.05, 0.1, 0.2, 0.5, 1.0],
-                    "newton": [0.2], "residual": [0.2]}.get(a.mode)
+                    "newton": [0.2], "residual": [0.2], "runge": [1.0], "box": [1.0]}.get(a.mode)
+    if a.L is None:
+        a.L = {"runge": [20.0], "box": [20.0, 30.0, 40.0]}.get(a.mode, [40.0])
+    if a.h is None:
+        a.h = {"runge": [0.4, 0.2, 0.1], "box": [0.2]}.get(a.mode, [0.4])
     if a.mode == "compare" and not a.file:
         ap.error("compare needs a file")
+    if a.symmetry is None:
+        a.symmetry = "x" if a.sides == "causal" else "xt"
+    if a.sides == "causal" and "t" in a.symmetry:
+        ap.error("--sides causal needs --symmetry x or none")
     if a.ghost == "ts" and a.sides != "ts":
         ap.error("--ghost ts needs --sides ts")
-    if a.consistent_phase and a.sides == "ts":
+    if a.consistent_phase and a.sides != "soliton":
         ap.error("--consistent-phase only with --sides soliton")
     su = Setup.from_args(a)
     t = time.perf_counter()
     {"validate": mode_validate, "phase": mode_phase, "compare": mode_compare,
-     "newton": mode_newton, "residual": mode_residual}[a.mode](su, a)
+     "newton": mode_newton, "residual": mode_residual, "runge": mode_runge, "box": mode_box}[a.mode](su, a)
     print(f"elapsed {time.perf_counter() - t:.0f}s")
 
 

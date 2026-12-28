@@ -20,7 +20,7 @@ The script is `python/compare_ts_newton.py`, with modes `validate`, `phase`, `co
 
 Command:
 
-    run_pq.py --L 110 --h 0.4 --bt-ext 0.05 --continuation --cont-step 0.0125 --ghost asymptotic
+    run_pq.py --L 110 --h 0.4 --bt-ext 0.05 --continuation --cont-step 0.0125 --boundary soliton-asymptotic
 
 - It reached btExt = 0.05, but took 772 s.
 - The first steps of 0.0125 and 0.00625 failed. These steps had passed at L = 40: a larger box
@@ -34,7 +34,7 @@ Command:
 - A direct jump from btExt = 0 to 0.2 fails, and so does a jump from 0.2 to 0.5.
 - `pq_bt020_re.npz` and `pq_bt050_re.npz` were saved from those failed runs: `run_pq.py` saves even
   when Newton fails.
-- The chain below reproduces the three files exactly (mirror ghosts, the old default):
+- The chain below reproduces the three files exactly (`--boundary soliton`, the default: mirrored ghost values):
 
       run_pq.py --bt-ext 0.1 --consistent-phase --save pq_bt010.npz
       run_pq.py --start pq_bt010.npz --bt-ext 0.2 --consistent-phase --save pq_bt020.npz
@@ -123,6 +123,127 @@ The remaining difference with `--sides ts` is exactly the time asymmetry of the 
 outgoing radiation against the incoming + outgoing radiation of the symmetric solution. It is not an
 error of either method.
 
+### 4.1 Without the time symmetry (added 2026-12-28)
+
+`BoussinesqPQNewtonSolver(symmetry=...)` takes `'xt'` (default, as before), `'x'`, `'t'` or `'none'`;
+`compare_ts_newton.py newton --symmetry x` uses it. With `x` the solution is even in x only, the guess
+is the causal solution itself and `--sides ts` takes its un-symmetrised values. Twice the unknowns.
+
+max|U_newton - U_ts|, `--sides ts`:
+
+| btExt, L, h | `--symmetry xt`, ghost asymptotic / ts | `--symmetry x`, ghost asymptotic / ts |
+|---|---|---|
+| 0.2, 40, 0.4 | 8.2e-5 / 9.3e-5 | 2.3e-6 / 1.5e-5 |
+| 0.2, 50, 0.4 | 8.2e-5 / stalled | 3.8e-6 / stalled |
+| 0.5, 40, 0.4 | 2.6e-4 / 2.6e-4 | 1.7e-5 / 4.7e-6 |
+| 0.5, 50, 0.4 | 2.6e-4 / 2.6e-4 | 8.7e-5 / 2.6e-5 |
+| 1.0, 30, 0.2 | - / 8.2e-4 | - / 1.8e-5 |
+
+- With `xt` the difference is the time asymmetry of the causal solution (max|U_ts - sym(U_ts)| =
+  8.1e-5, 2.6e-4, 8.1e-4), as before.
+- With `x` Newton converges in 1-3 iterations and keeps the causal solution to 2e-6 .. 9e-5: its time
+  asymmetry max|U(p,q) - U(q,p)| equals that of time stepping (1.6e-4, 5.1e-4, 1.6e-3).
+- The box still acts: L = 50 is 2-5 times worse than L = 40, and btExt = 0.2, L = 50 with ghost ts
+  stalls with either symmetry.
+- **Dropping the symmetry alone changes nothing.** `--sides soliton --symmetry x`, started from the
+  causal solution, returns to a solution even in t (max|U(p,q) - U(q,p)| = 8e-14), 2.1e-4 (btExt =
+  0.2) and 3.1e-3 (0.5) from time stepping, the same as with `xt`. The pure-soliton sides are even in
+  t, so the problem is. The asymmetry has to come from the side values.
+
+### 4.2 Causal boundary: incoming solitons on the past sides, future sides free (added 2026-12-28)
+
+`boundary='causal'` of the solver (`run_pq.py --boundary causal`, `compare_ts_newton.py newton --sides
+causal`):
+
+- Past sides q = -L and p = +L (t <= 0 on them): U = S(p - a) + S(q + a), the waves before the
+  collision, fixed on the side and on the 3 rows next to it (4th order), so no ghost rule is used there.
+  The causal solution differs from this by 5e-10 .. 6e-7 on those rows: it is exact.
+- Future (t-end) sides q = +L and p = -L: no values, asymptotic ghost values.
+- Even in x only. a (`delta`) is the position of the incoming waves, not a fitted phase shift. Nothing
+  comes from time stepping.
+
+Direct solve from the good-Boussinesq two-soliton, no continuation, a = 0.5867 (`run_pq.py --bt-ext B
+--boundary causal`, then `compare_ts_newton.py compare`):
+
+| btExt, L, h | Newton iterations (time) | max\|U_newton - U_ts\| | phase shift (wave centre on q = L - 5) |
+|---|---|---|---|
+| 0.2, 40, 0.4 | 3 (5 s) | 8.5e-7 | -1.0414 |
+| 0.5, 40, 0.4 | 4 (7 s) | 2.2e-6 | -0.8104 |
+| 0.5, 50, 0.4 | 4 | 2.1e-6 | -0.8112 |
+| 1.0, 40, 0.4 | 5 (9 s) | 4.4e-5 (h too coarse, see 3.4) | -0.2152 |
+| 1.0, 30, 0.2 | 5 (40 s) | 6.7e-6 | -0.2140 |
+
+- Started from the time-stepping solution (`newton --sides causal`) it converges in 1-2 iterations to
+  the same distances (8e-7 at 0.2, 2.2e-6 at 0.5 for L = 40 and 50, 6.6e-6 and 6.8e-6 at 1.0 for
+  L = 30 and 40 with h = 0.2), and at btExt = 0 it is 1.9e-6 (L = 40) and 5e-7 (L = 50) from the exact
+  two-soliton.
+- With the same fit on q = L - 5 the two phase shifts agree to 3e-5 .. 6e-5. The fit differs from the
+  t = 30-160 average of 3.3 by up to 3e-3 (the radiation rides on the wave).
+- No dependence on L and no failed solves in these runs: the resonances of the closed box did not
+  show. The radiation (up to 8e-4 at btExt = 1) is not visibly reflected by the free sides: for
+  bt = 1 it travels with the soliton and varies slowly along the normal to the side.
+- Not tested: other k, bt != 1, larger L, unequal waves.
+
+### 4.3 Checks of the causal solution: collision region, step size, box size (added 2026-12-28)
+
+The final Newton residual (1e-12 .. 1e-10) says only that the difference equations are solved; Newton
+reaches it on any grid. The checks below use quantities that depend on h or L. They are the modes
+`runge` and `box` of `compare_ts_newton.py`; "collision region" is |p|, |q| < 8 (`--region`).
+
+**The file `sol_btext1_L60_h02.npz`** (`run_pq.py --boundary causal --bt-ext 1 --L 60 --h 0.2`, 5
+iterations, ||G|| from 2.9e-2 for the starting guess to 1.1e-12):
+
+- max|U_newton - U_ts| = 7.1e-6 (`compare_ts_newton.py compare`).
+- On the lines 5, 10 and 20 inside the past side q = -L the wave is the BPE soliton to 2e-7 .. 6e-7,
+  centred at +0.5867 (the given position).
+- On the same lines inside the future side q = +L it differs from the soliton by 8.3e-4 .. 8.6e-4 and
+  its minimum is -0.04445 .. -0.04454 (soliton -0.045006; sampled on the grid): radiation on the wave
+  and a small loss of amplitude. Centre +0.370 .. +0.372, phase shift -0.217 .. -0.215.
+
+**Residual of the time-stepping solution in the pq difference equations** (interior nodes, L = 20; as
+3.4, but split by region):
+
+| btExt | region | h = 0.4 | h = 0.2 | h = 0.1 | ratios |
+|---|---|---|---|---|---|
+| 1.0 | collision | 1.8e-4 | 1.4e-5 | 9.4e-7 | 12.6, 15.0 |
+| 1.0 | elsewhere | 4.3e-5 | 3.2e-6 | 2.2e-7 | 13.2, 15.1 |
+| 0.5 | collision | 1.2e-6 | 8.0e-8 | 5.0e-9 | 15.2, 15.9 |
+| 0.5 | elsewhere | 3.1e-7 | 2.0e-8 | 1.3e-9 | 15.1, 15.9 |
+
+The residual is 4 times larger in the collision region, and falls as h^4 there as elsewhere. No
+value stays behind.
+
+**Runge check of the causal Newton solution** (L = 20, h = 0.4, 0.2, 0.1, same position of the
+incoming waves, differences on the nodes of the coarsest grid):
+
+| btExt | region | max\|U_h - U_h/2\| | max\|U_h/2 - U_h/4\| | ratio | max\|U_newton - U_ts\| at h = 0.4, 0.2, 0.1 |
+|---|---|---|---|---|---|
+| 1.0 | collision | 2.3e-5 | 1.6e-6 | 14.4 | 2.9e-5, 6.0e-6, 4.4e-6 |
+| 1.0 | elsewhere | 2.3e-5 | 1.6e-6 | 14.7 | |
+| 0.5 | collision | 1.9e-5 | 7.9e-6 | 2.4 | 1.1e-4, 8.8e-5, 7.9e-5 |
+| 0.5 | elsewhere | 2.1e-5 | 9.0e-6 | 2.4 | |
+
+- btExt = 1: fourth order (16 expected). The distance from time stepping stops falling at about
+  4e-6.
+- btExt = 0.5: not fourth order on L = 20, and 8e-5 .. 1e-4 from time stepping, against 2e-6 on
+  L = 40 and 50 (4.2). Probably L = 20 is too small for the wider wave (s = 0.20 against 0.5 at
+  btExt = 1), so the error of the side conditions dominates. Not confirmed: it needs h = 0.1 on L = 40.
+
+**Box size** (btExt = 1, h = 0.2; each solution against the L = 60 file on the common square):
+
+| L | max difference | in the collision region | wave centre on q = L - 5 (L = 60 solution on the same line) |
+|---|---|---|---|
+| 20 | 4.3e-6 at (p, q) = (-20, -1.2) | 3.4e-6 | +0.37309 (+0.37307) |
+| 30 | 4.6e-6 at (-30, -1.4) | 2.5e-6 | +0.37267 (+0.37266) |
+| 40 | 4.4e-6 at (-40, -1.6) | 1.8e-6 | +0.37201 (+0.37200) |
+
+- In the collision region the difference falls as L grows.
+- The largest difference is always on the free side p = -L where the outgoing wave crosses it, and
+  stays at about 4.4e-6. So the error left, a few 1e-6, most likely comes from the condition on the
+  free sides; this also fits the 4e-6 floor against time stepping. Not isolated further.
+- The wave centre moves with the line it is fitted on (0.3731, 0.3727, 0.3720, 0.3700 for q = 15,
+  25, 35, 55): the phase shift is defined only to about 3e-3, as in 3.3.
+
 ## 5. Conclusions
 
 1. **The time stepper is sound for two waves:**
@@ -145,6 +266,15 @@ error of either method.
 5. **With side values taken from time stepping, Newton converges in 1-2 iterations up to btExt = 1**
    (needs h = 0.2 there). It is L-independent and consistent with time stepping to 1e-5.
 6. **For btExt near 1 the grid must resolve s = 0.5:** use h = 0.2, or s·h ≤ 0.1.
+7. **Newton without the time symmetry reproduces the causal solution** (to 2e-5 at btExt = 1) when
+   the side values are causal. With side values even in t it finds the even solution again (4.1).
+8. **`boundary='causal'` is a pure Newton method that works up to btExt = 1** (4.2): only the
+   incoming solitons are given, one direct solve of 3-5 iterations from the good-Boussinesq
+   two-soliton, 1e-6 .. 7e-6 from time stepping, the same for L = 40 and 50.
+9. **The causal solution passes the checks in h and L at btExt = 1** (4.3): Runge ratio 14.4-14.7,
+   the residual of the time-stepping solution falls as h^4 in the collision region too, and L = 20,
+   30, 40 and 60 agree to 4.6e-6. This supports, but does not prove, that the continuous solution
+   (two pure solitons before the collision, two solitons and radiation after it) exists.
 
 ## 6. Commands
 
@@ -158,8 +288,18 @@ From `twowaves/python`:
     py -3.14 compare_ts_newton.py residual --bt-ext 1 --L 30 --h 0.4,0.2
     py -3.14 compare_ts_newton.py newton --bt-ext 1 --L 30 --h 0.2 --sides ts --save nts_b{bt}_L{L}_h{h}.npz
     py -3.14 compare_ts_newton.py newton --bt-ext 1 --L 30,40 --h 0.2 --sides ts --ghost ts
+    py -3.14 compare_ts_newton.py newton --bt-ext 0.2,0.5 --L 40,50 --sides ts --symmetry x
+    py -3.14 compare_ts_newton.py newton --bt-ext 1 --L 30 --h 0.2 --sides ts --ghost ts --symmetry x
+    py -3.14 compare_ts_newton.py newton --bt-ext 0.5 --L 40 --sides soliton --symmetry x
+    py -3.14 compare_ts_newton.py newton --bt-ext 0,0.2,0.5 --L 40,50 --sides causal
+    py -3.14 run_pq.py --bt-ext 1 --L 30 --h 0.2 --boundary causal --no-plot --save causal_b1.npz
+    py -3.14 compare_ts_newton.py compare causal_b1.npz
+    py -3.14 compare_ts_newton.py runge --bt-ext 1,0.5 --L 20
+    py -3.14 run_pq.py --bt-ext 1 --L 60 --h 0.2 --boundary causal --no-plot --save sol_btext1_L60_h02.npz
+    py -3.14 compare_ts_newton.py box sol_btext1_L60_h02.npz --L 20,30,40
 
-Each command takes 5-60 s.
+Each command takes 5-60 s, except `runge` (2 min per btExt, the h = 0.1 solve), `box` (3 min) and the
+L = 60 solve.
 
 The same options can be chosen in a GUI: `py -3.14 gui_launcher.py` in `BEHyperbolic/1D`. It builds a
 form for every onewave and twowaves starter from the script's own argparse options.
@@ -167,10 +307,17 @@ form for every onewave and twowaves starter from the script's own argparse optio
 ## 7. Open points
 
 - **`--sides ts` is not a pure Newton result:** the side data come from time stepping. A pure Newton
-  method for high btExt would need side conditions that let the radiation through. Exact transparent
+  method for high btExt would need side conditions that let the radiation through; with
+  `symmetry='x'` only the two future sides (q = L and p = -L) need them, the past sides (q = -L and
+  p = L) are pure solitons. `boundary='causal'` (4.2) does this with the asymptotic ghost values on
+  the future sides, and it was enough in the runs made so far. Exact transparent
   conditions for a dispersive equation are nonlocal.
 - **`run_pq.py` saves the file even when Newton fails.** Refusing to save, or marking the file as not
   converged, would prevent mistakes like `pq_bt020_re.npz` and `pq_bt050_re.npz`.
+- **Runge check at btExt = 0.5 on a large enough box** (h = 0.1, L = 40): on L = 20 the ratio is 2.4
+  (4.3).
+- **The error of the free-side condition** (about 4e-6 at btExt = 1) has not been separated from the
+  other errors, and `boundary='causal'` has been run only for k = 0.3, bt = 1 and equal waves.
 - **The amplitude of the outgoing radiation as a function of btExt** (about 2e-5 at btExt = 0.1 up to
   about 8e-4 at btExt = 1, measured as the soliton misfit) would be a cleaner measure of how inelastic
   the collision is than the phase shift.

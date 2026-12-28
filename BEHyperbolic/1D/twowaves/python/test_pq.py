@@ -58,6 +58,54 @@ def test_operator_commutes_with_symmetries():
     assert np.allclose(Us, Us.T) and np.allclose(Us, Us[::-1, ::-1].T)
 
 
+def test_symmetry_options():
+    """symmetry = 'xt', 'x', 't', 'none': the projection has exactly the symmetries asked for, and at
+    btExt = 0 with soliton sides (even in x and t) Newton gives the same solution for all four."""
+    U = RNG.standard_normal((21, 21))
+    for sym, n_unknowns in (("xt", 121), ("x", 231), ("t", 231), ("none", 441)):
+        s = BoussinesqPQNewtonSolver(21, 0.7, V, 1.0, 1.0, AL, 0.3, symmetry=sym)
+        assert s.reps.size == n_unknowns
+        Us = s.symmetrize(U)
+        assert np.allclose(Us, Us.T) == ("t" in sym)
+        assert np.allclose(Us, Us[::-1, ::-1].T) == ("x" in sym)
+    assert BoussinesqPQNewtonSolver(21, 0.7, V, 1.0, 1.0, AL, 0.3, symmetric=False).symmetry == "none"
+    sols = []
+    for sym in ("xt", "x", "t", "none"):
+        s = BoussinesqPQNewtonSolver(81, 1.0, V, 1.0, 1.0, AL, 0.0, accuracy=4, boundary="soliton",
+                                     delta=0.5866, symmetry=sym)
+        P, Q = np.meshgrid(s.p, s.p, indexing="ij")
+        r = s.solve(two_soliton_pq(P, Q, V, BT, GAMMA), eps=1e-11, verbose=False)
+        assert r.converged, (sym, r.message)
+        sols.append(r.U)
+    for U1 in sols[1:]:
+        assert np.abs(U1 - sols[0]).max() < 1e-9
+
+
+def test_causal_boundary_at_bt_ext_0():
+    """boundary='causal' at btExt = 0: only the incoming waves are given (past sides), the future
+    sides are free, and Newton stays at the exact two-soliton; the phase shift -2*0.5866 of the
+    outgoing wave comes out of the solve."""
+    s = BoussinesqPQNewtonSolver(161, 0.5, V, 1.0, 1.0, AL, 0.0, accuracy=4, boundary="causal", delta=0.5866)
+    assert s.symmetry == "x" and s.ghost == "asymptotic"
+    fixed = np.zeros(s.N, bool)
+    fixed[s.fixed] = True
+    fixed = fixed.reshape(s.n, s.n, order="F")
+    assert fixed[-4:, :].all() and fixed[:, :4].all() and not fixed[:-4, 4:].any()
+    P, Q = np.meshgrid(s.p, s.p, indexing="ij")
+    U0 = two_soliton_pq(P, Q, V, BT, GAMMA)
+    r = s.solve(U0, eps=1e-11, verbose=False)
+    assert r.converged, r.message
+    assert np.abs(r.U - U0).max() < 1e-3 * np.abs(U0).max()
+    j = s.n - 1 - int(round(5.0 / s.h))
+    assert abs(fit_wave_centre(s.p, r.U[:, j], V, BT, 0.0, GAMMA)[0] + 0.5866) < 2e-3
+    try:
+        BoussinesqPQNewtonSolver(21, 0.7, V, 1.0, 1.0, AL, 0.0, boundary="causal", symmetry="xt")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("causal with symmetry in t must be refused")
+
+
 def test_jacobian_against_finite_differences():
     s = _solver()
     u = RNG.standard_normal(s.N)

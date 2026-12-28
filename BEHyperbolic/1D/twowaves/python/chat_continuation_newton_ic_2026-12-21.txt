@@ -1,6 +1,10 @@
 ﻿Chat: pq continuation, --start, Newton initial condition, asymptotic boundary (2026-12-21)
 ==========================================================================================
 
+Note (2026-12-28): run_pq.py no longer has --ghost. What this chat calls `--ghost asymptotic`
+(with soliton sides) is now `--boundary soliton-asymptotic`; `--ghost mirror` is plain
+`--boundary soliton`.
+
 Plain-text export. Only the messages are kept: the commands that were run, their output and the
 file edits are left out. Short lines such as "Now running the tests" are progress notes written
 while a request was being worked on.

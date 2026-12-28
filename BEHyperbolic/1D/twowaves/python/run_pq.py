@@ -3,6 +3,8 @@
     python run_pq.py                                  # btExt = 0, compare with the exact two-soliton
     python run_pq.py --bt-ext 0.2 --continuation --consistent-phase
     python run_pq.py --boundary mirror --no-plot
+    python run_pq.py --bt-ext 0.2 --continuation --consistent-phase --boundary soliton-asymptotic
+    python run_pq.py --bt-ext 0.2 --continuation --boundary causal
     python run_pq.py --bt-ext 0.05 --continuation --consistent-phase --save bt005.npz
     python run_pq.py --bt-ext 0.1 --continuation --consistent-phase --start bt005.npz   # resume at 0.05
 
@@ -10,9 +12,14 @@ The square p, q in [-L, L]; on each side there is a single wave. --boundary soli
 prescribes it as the exact BPE soliton with phase shift 2*delta (delta starts at the
 good-Boussinesq value; --consistent-phase fits it from the solution). --boundary mirror only
 asks dU/dn = 0. --boundary asymptotic gives no side data either: beyond a side the solution is continued
-as (single wave) + (tail decaying with the soliton rate), so the phase shift is found by the solve. --ghost asymptotic uses the same continuation for the stencils
-next to prescribed soliton sides (more accurate than the default reflection). After the solve, the profile just inside two sides is compared with the BPE
-soliton, and the phase shift is read off.
+as (single wave) + (tail decaying with the soliton rate), so the phase shift is found by the solve.
+--boundary soliton-asymptotic prescribes the sides as soliton does, and uses that continuation (not
+the reflection of soliton) for the stencils that reach beyond them, which is more accurate. After the
+--boundary causal prescribes only the incoming waves, on the two past sides q = -L and p = +L, and
+leaves the two future (t-end) sides free, with that continuation; the solution is then even in x only
+(not in t), delta is the position of the incoming waves, and the phase shift is found by the solve.
+After the solve, the profile just inside two sides is compared with the BPE soliton, and the phase
+shift is read off.
 
 --start FILE takes U, delta and btExt from a file written by --save (same grid) instead of the
 good-Boussinesq two-soliton at btExt = 0: with --continuation the march goes from the saved btExt
@@ -26,6 +33,13 @@ import numpy as np
 from continuation import bt_ext_continuation
 from pq_solver import (BoussinesqPQNewtonSolver, bpe_soliton, fit_wave_centre, solve_consistent_phase,
                        two_soliton_pq)
+
+# --boundary choice -> (boundary, ghost) of BoussinesqPQNewtonSolver
+BOUNDARIES = {"soliton": ("soliton", "mirror"),
+              "soliton-asymptotic": ("soliton", "asymptotic"),
+              "mirror": ("mirror", "mirror"),
+              "asymptotic": ("asymptotic", "asymptotic"),
+              "causal": ("causal", "asymptotic")}
 
 
 def main():
@@ -41,12 +55,15 @@ def main():
     ap.add_argument("--theta", type=float, default=1.0)
     ap.add_argument("--eps", type=float, default=1e-10, help="tolerance on ||G||_inf")
     ap.add_argument("--max-iter", type=int, default=30)
-    ap.add_argument("--boundary", default="soliton", choices=BoussinesqPQNewtonSolver.BOUNDARIES)
-    ap.add_argument("--ghost", default="mirror", choices=("mirror", "asymptotic"),
-                    help="values beyond the sides used by the stencils near them: reflected, or continued as "
-                         "(single wave) + (decaying tail); with --boundary soliton the latter is more accurate")
+    ap.add_argument("--boundary", default="soliton", choices=tuple(BOUNDARIES),
+                    help="soliton: sides prescribed as BPE solitons, values beyond them reflected; "
+                         "soliton-asymptotic: the same sides, values beyond them continued as (single wave) + "
+                         "(decaying tail), more accurate; mirror: dU/dn = 0; asymptotic: no side data, only "
+                         "that continuation; causal: incoming solitons on the past sides q = -L and p = +L, "
+                         "the future sides free with that continuation, even in x only")
     ap.add_argument("--consistent-phase", action="store_true",
-                    help="with --boundary soliton: fit the phase shift from the solution and re-solve")
+                    help="with --boundary soliton or soliton-asymptotic: fit the phase shift from the "
+                         "solution and re-solve")
     ap.add_argument("--inset", type=float, default=5.0,
                     help="distance from the side of the line where the wave is fitted")
     ap.add_argument("--continuation", action="store_true",
@@ -85,12 +102,13 @@ def main():
                     print(f"warning: --start file has {name} = {float(f[name]):g}, this run has {val:g}")
         print(f"start: {args.start}, btExt = {bt_from:g}, delta = {delta_start:.4f}")
     continuation = args.continuation and args.bt_ext != bt_from
+    boundary, ghost = BOUNDARIES[args.boundary]
     solver = BoussinesqPQNewtonSolver(n, args.h, v, args.bt1, args.bt2, args.al,
                                       bt_from if continuation else args.bt_ext, args.theta,
-                                      accuracy=args.accuracy, boundary=args.boundary, delta=delta_start,
-                                      ghost=args.ghost)
+                                      accuracy=args.accuracy, boundary=boundary, delta=delta_start,
+                                      ghost=ghost)
     p = solver.p
-    print(f"grid: {n} x {n} = {n * n} nodes, {solver.reps.size} unknowns after symmetry; "
+    print(f"grid: {n} x {n} = {n * n} nodes, {solver.reps.size} unknowns after symmetry ({solver.symmetry}); "
           f"k = {k:.4f}, v = {v:.4f}, t from {-L / v:.1f} to {L / v:.1f}; "
           f"good-Boussinesq delta = {delta0:.4f}")
 
@@ -99,7 +117,7 @@ def main():
 
     def solve(guess, verbose=False):
         kw = dict(eps=args.eps, max_iter=args.max_iter, verbose=verbose)
-        if args.consistent_phase and args.boundary == "soliton":
+        if args.consistent_phase and boundary == "soliton":
             r, _, _ = solve_consistent_phase(solver, guess, inset=args.inset, **kw)
         else:
             r = solver.solve(guess, **kw)
@@ -137,7 +155,7 @@ def main():
 
     if args.save:
         np.savez(args.save, p=p, U=U, U0=U0, bt_ext=b, delta=solver.delta, residual_inf=res.residual_inf,
-                 boundary=args.boundary, ghost=solver.ghost, **params)
+                 boundary=boundary, ghost=ghost, symmetry=solver.symmetry, converged=res.converged, **params)
         print(f"saved {args.save}")
 
     if not args.no_plot:

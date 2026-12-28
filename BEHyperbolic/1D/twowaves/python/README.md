@@ -66,11 +66,15 @@ The same equation on the square p, q in [-L, L], covering t from -L/v to L/v, wi
 Each side is far from one of the two waves, so U there is a single wave, U(p, +-L) = S(p -+ delta),
 and not zero; U decays to 0 only towards the corners. S, the BPE soliton of speed v, is known
 exactly (`bpe_soliton`): amplitude -1.5 bt (1 - v^2)/gamma, width^2 = bt (1 - v^2)/(4 (1 - btExt bt v^2)).
-Symmetry in t and x is imposed (one unknown per orbit), so the collision cannot shift.
+Symmetry in t and x is imposed (one unknown per orbit), so the collision cannot shift. The solver argument
+`symmetry` = `'xt'` (default), `'x'`, `'t'` or `'none'` chooses which; `run_pq.py` always uses `'xt'`, because its
+side conditions are even in t and x anyway. `compare_ts_newton.py newton --symmetry x` drops the time symmetry
+(see `ts_vs_newton_2026-12-27.md`, 4.1). Its modes `runge` and `box` check the `causal` solution in h and in L (4.3).
 
-Boundary choices (`--boundary`):
+Boundary choices (`--boundary`: `soliton`, `soliton-asymptotic`, `mirror`, `asymptotic`, `causal`). There is no separate
+`--ghost` option: the rule for the values beyond the sides is part of the choice.
 - `soliton` (default): U = S(p + delta sign q) + S(q + delta sign p) on all four sides; this also gives
-  the decay at the corners. For btExt > 0 the half phase shift delta is unknown: `--consistent-phase`
+  the decay at the corners. The stencils next to a side use reflected (mirrored) values beyond it. For btExt > 0 the half phase shift delta is unknown: `--consistent-phase`
   (`solve_consistent_phase`) fits it from the solution 5 units inside the side and re-solves (secant, 3-4 solves).
 - `mirror`: dU/dn = 0 on the sides, plus one corner held at the soliton tails (about 0). Without that anchor
   the background level drifts (constant + soliton is also a solution).
@@ -93,13 +97,13 @@ Boundary choices (`--boundary`):
   So the asymptotic ghost values are the most accurate closure (the exact solution fits them 100 times
   better), but the problem they pose is the worst conditioned, and delta jumps by 1e-2 between neighbouring
   btExt (0.5713, 0.5795, 0.5675, 0.5779 at 0.015 .. 0.030).
-- `soliton` with `--ghost asymptotic` (`ghost='asymptotic'`): the side values are prescribed as for `soliton`,
+- `soliton-asymptotic` (`boundary='soliton', ghost='asymptotic'`): the side values are prescribed as for `soliton`,
   and the stencils of the three rows next to a side use the asymptotic continuation above in place of the
-  reflection (`--ghost mirror`, the default). This keeps the side data, which condition the problem, and
+  reflection that `soliton` uses. This keeps the side data, which condition the problem, and
   removes the O(tail/h^3) residual of the reflected ghost values. It moves the resonances; it does not
   remove them. Measured (h = 0.4, 4th order, consistent delta, continuation with steps <= 0.0125):
 
-  | | ghost mirror | ghost asymptotic |
+  | | `soliton` (ghost mirror) | `soliton-asymptotic` (ghost asymptotic) |
   |---|---|---|
   | residual of the exact two-soliton, btExt = 0, L = 40 | 4.1e-5 | 4.5e-7 |
   | Newton from it, max\|U - U0\|, L = 40 / L = 50 / L = 40 with h = 0.2 | 3.4e-6 / 1.5e-6 / 6.2e-6 | 2.9e-5 / 2.0e-6 / 3.2e-6 |
@@ -110,7 +114,17 @@ Boundary choices (`--boundary`):
 
   With L = 40 delta falls from 0.588 to 0.520 between btExt = 0 and 0.2, with wiggles of 3e-3 to 1e-2.
 
-      python run_pq.py --bt-ext 0.2 --continuation --consistent-phase --ghost asymptotic
+      python run_pq.py --bt-ext 0.2 --continuation --consistent-phase --boundary soliton-asymptotic
+
+- `causal` (`boundary='causal'`): only the incoming waves are given. On the two past sides q = -L and p = +L
+  (t <= 0 there) U = S(p - delta) + S(q + delta), fixed on the side and on the rows the stencils reach; the two
+  future (t-end) sides q = +L and p = -L are free, with the asymptotic ghost values. The solution is even in x
+  only, delta is the position of the incoming waves, and the phase shift is found by the solve. This is the
+  causal solution (radiation only after the collision), not the time-symmetric one of the other choices. One
+  direct solve from the good-Boussinesq two-soliton converges in 3-5 iterations for btExt = 0.2, 0.5 and 1 and
+  is 1e-6 .. 7e-6 from time stepping, the same for L = 40 and 50 (`ts_vs_newton_2026-12-27.md`, 4.2):
+
+      python run_pq.py --bt-ext 0.5 --boundary causal
 
 Wider and lower waves do not help (btExt = 0, where U0 is exact; L = 12/k, h = 0.12/k, 201 nodes, amplitude
 k^2/2): max|U - U0|/amplitude = 8.7e-5, 3.4e-5, 7.2e-5, 1.9e-5, (no convergence), 3.5e-5 for k = 0.4, 0.3, 0.2,
@@ -250,7 +264,7 @@ What to keep in mind when using the pq solver, the continuation and the saved so
 **A converged solution is not yet a trustworthy one.**
 - Newton fails only in narrow windows of btExt, where the Jacobian is nearly singular (resonances of the
   closed box). A large continuation step can jump over a window: `--bt-ext 0.2 --cont-step 0.05` reached 0.2
-  in 3 steps, while steps <= 0.0125 stopped at 0.12 (mirror ghost values, L = 40).
+  in 3 steps, while steps <= 0.0125 stopped at 0.12 (`--boundary soliton`, L = 40).
 - A solution found after a jump solves the discrete problem (||G|| ~ 1e-10), but the continuation no longer
   shows that it is on the same branch as the btExt = 0 two-soliton. Near a window it is visibly distorted
   (delta = 0.4347 at btExt = 0.125 against 0.55 on either side).
@@ -260,7 +274,7 @@ What to keep in mind when using the pq solver, the continuation and the saved so
 
 **What does not remove the resonances.** All measured, tables above.
 - `--boundary asymptotic`: most accurate ghost values, worst conditioning, stops at btExt = 0.03.
-- `--boundary soliton --ghost asymptotic`: reaches 0.2 in small steps for L = 40 but stops at 0.106 for
+- `--boundary soliton-asymptotic`: reaches 0.2 in small steps for L = 40 but stops at 0.106 for
   L = 50; the dependence on L is not smaller. It moves the windows.
 - Wider and lower waves on a larger box with a larger step: no trend; at k = 0.1 (L = 120, h = 1.2) the box is
   at a resonance and Newton fails already for btExt = 0.

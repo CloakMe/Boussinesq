@@ -42,11 +42,22 @@ soliton S of speed v, known exactly (bpe_soliton). Two boundary choices:
   tail amplitude of the waves stay free; the corner is anchored as for 'mirror'. An oscillating
   (radiation) wave is not of this form and is reflected, as by the other two choices.
 
+* boundary='causal': the two past sides q = -L and p = +L (t <= 0 on them) are prescribed, the two
+  future (t-end) sides q = +L and p = -L are free.
+  - Past sides: the incoming waves before the collision, U = S(p - delta) + S(q + delta), on the side
+    and on the rows next to it as deep as the stencils reach, so no ghost rule is used there. This is
+    exact for the causal solution: nothing has radiated yet. delta is only the position of the incoming
+    waves (it moves the collision in time), not a phase shift to be fitted.
+  - Future sides: no data, ghost values as for boundary='asymptotic'. The outgoing waves, and so the
+    phase shift, are found by the solve. Radiation that oscillates along the normal is reflected.
+  - Not even in t, so symmetry must be 'x' (the default for this boundary) or 'none'.
+
 Ghost values with boundary='soliton': the side values are prescribed, but the stencils of the
 three rows next to a side still reach beyond it. ghost='mirror' (default) reflects U there, which
 does not match the wave on the side (an O(tail/h^3) residual near the sides). ghost='asymptotic'
 uses the continuation of boundary='asymptotic' instead, with the prescribed value as U_{n-1}:
 the side data keep the problem well conditioned, and the exact solution fits the ghost values.
+run_pq.py offers this pair as --boundary soliton-asymptotic (it has no separate ghost option).
 
 The pq square covers the collision from t = -L/v to t = L/v, both before and
 after it, so there is no t_end side at all. What remains for btExt > 0 is the
@@ -64,6 +75,12 @@ operator commutes with both (same grid in p and q, centred at 0). Newton is run
 on the symmetric functions only (one unknown per orbit of the symmetry group).
 This removes the two (near) null directions, the shifts of the collision in x
 and in t, that mirror conditions on all four sides would otherwise leave free.
+
+symmetry = 'xt' (default) imposes both, 'x' or 't' only one, 'none' neither. The x symmetry is exact
+for two equal waves. The t symmetry is not a property of the causal solution for btExt > 0 (its
+radiation is outgoing only), but all the side conditions built here are even in t, so with them the
+problem stays even in t whatever `symmetry` is. A solution that is not even in t needs side values
+that are not, e.g. from time stepping (compare_ts_newton.py newton --symmetry x).
 
 Anchor (boundary='mirror'): mirror conditions do not fix the background level either. A constant
 c plus the soliton of speed v on top of c is also an exact solution, so there
@@ -149,11 +166,17 @@ def _difference_matrices(n, h, accuracy, kappa=None):
 class BoussinesqPQNewtonSolver:
     """Two-wave problem on the square p, q in [-L, L] with n x n nodes (step h = 2L/(n-1))."""
 
-    BOUNDARIES = ("mirror", "soliton", "asymptotic")
+    BOUNDARIES = ("mirror", "soliton", "asymptotic", "causal")
+    SYMMETRIES = ("xt", "x", "t", "none")
 
     def __init__(self, n, h, v, bt1, bt2, al, bt_ext, theta=1.0, accuracy=2, symmetric=True,
-                 boundary="mirror", delta=0.0, ghost="mirror", border=1):
-        """boundary = 'mirror': mirror on all sides, corner (L, L) anchored to the soliton tails.
+                 boundary="mirror", delta=0.0, ghost="mirror", border=1, symmetry=None):
+        """symmetry = 'xt' (even in x and in t, the default), 'x', 't' or 'none': the symmetries imposed
+        on the solution (one unknown per orbit). symmetric=False is the older way to ask for 'none'.
+        boundary = 'causal': incoming solitons S(p - delta) + S(q + delta) fixed on the past sides
+        q = -L and p = +L (border rows deep, default: stencil half-width + 1), asymptotic ghost values
+        on the free future sides q = +L and p = -L; symmetry 'x' (default here) or 'none'.
+        boundary = 'mirror': mirror on all sides, corner (L, L) anchored to the soliton tails.
         boundary = 'soliton': U is prescribed on all four sides as the BPE solitons
         S(p + delta*sign(q)) + S(q + delta*sign(p)) (2*delta = phase shift, see soliton_boundary);
         delta can be made consistent with the solution by solve_consistent_phase.
@@ -167,13 +190,23 @@ class BoussinesqPQNewtonSolver:
         With border > the stencil half-width (3 for accuracy 4, 2 for accuracy 2), the ghost rule is
         never used by a free equation: the outer border-1 rows act as given ghost values (e.g. from a
         time-stepping run, compare_ts_newton.py --ghost ts); set fixed_values after construction."""
-        if border < 1 or (border > 1 and boundary != "soliton"):
-            raise ValueError("border > 1 needs boundary='soliton'")
-        if ghost not in ("mirror", "asymptotic"):
-            raise ValueError("ghost must be 'mirror' or 'asymptotic'")
-        self.ghost = "asymptotic" if boundary == "asymptotic" else ghost
         if boundary not in self.BOUNDARIES:
             raise ValueError(f"boundary must be one of {self.BOUNDARIES}")
+        if symmetry is None:
+            symmetry = ("x" if boundary == "causal" else "xt") if symmetric else "none"
+        if boundary == "causal":
+            if "t" in symmetry:
+                raise ValueError("boundary='causal' is not even in t: symmetry must be 'x' or 'none'")
+            if border == 1:
+                border = (3 if accuracy == 4 else 2) + 1
+        if symmetry not in self.SYMMETRIES:
+            raise ValueError(f"symmetry must be one of {self.SYMMETRIES}")
+        self.symmetry = symmetry
+        if border < 1 or (border > 1 and boundary not in ("soliton", "causal")):
+            raise ValueError("border > 1 needs boundary='soliton' or 'causal'")
+        if ghost not in ("mirror", "asymptotic"):
+            raise ValueError("ghost must be 'mirror' or 'asymptotic'")
+        self.ghost = "asymptotic" if boundary in ("asymptotic", "causal") else ghost
         self.boundary, self.delta = boundary, delta
         self.n, self.h, self.v = n, h, v
         self.bt = bt1 / bt2
@@ -184,24 +217,31 @@ class BoussinesqPQNewtonSolver:
         if self.ghost != "asymptotic":                  # for 'asymptotic' they depend on btExt: set_bt_ext
             self._build_operators()
 
-        # orbits of the symmetry group {id, (p,q)->(q,p), (p,q)->(-q,-p), (p,q)->(-p,-q)}
+        # orbits of the symmetry group: (p,q)->(q,p) is t -> -t, (p,q)->(-q,-p) is x -> -x,
+        # and with both also their product (p,q)->(-p,-q)
         i, j = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")
-        if symmetric:
-            images = [(i, j), (j, i), (n - 1 - j, n - 1 - i), (n - 1 - i, n - 1 - j)]
-        else:
-            images = [(i, j)]
+        images = [(i, j)]
+        if "t" in symmetry:
+            images.append((j, i))
+        if "x" in symmetry:
+            images.append((n - 1 - j, n - 1 - i))
+        if symmetry == "xt":
+            images.append((n - 1 - i, n - 1 - j))
         rep = np.min([a + n * b for a, b in images], axis=0).ravel(order="F")
         self.reps, orbit = np.unique(rep, return_inverse=True)
         self.S = sp.csr_matrix((np.ones(self.N), (np.arange(self.N), orbit)), shape=(self.N, self.reps.size))
         self._orbit_size = np.asarray(self.S.sum(axis=0)).ravel()
 
         # fixed nodes (their equation is replaced by U = value): the corner orbit (p, q) = (L, L)
-        # for 'mirror' and 'asymptotic' (vec index N-1), every side node for 'soliton'
+        # for 'mirror' and 'asymptotic' (vec index N-1), every side node for 'soliton', the nodes of
+        # the past sides p = +L and q = -L for 'causal'
         mask = np.zeros((n, n), dtype=bool)
-        if boundary != "soliton":
-            mask[-1, -1] = True
-        else:
+        if boundary == "soliton":
             mask[:border, :] = mask[-border:, :] = mask[:, :border] = mask[:, -border:] = True
+        elif boundary == "causal":
+            mask[-border:, :] = mask[:, :border] = True
+        else:
+            mask[-1, -1] = True
         fixed_r = np.unique(orbit[mask.ravel(order="F")])
         self.orbit, self.fixed_r_idx = orbit, fixed_r   # node -> reduced index; reduced side indices
         self.fixed = np.flatnonzero(np.isin(orbit, fixed_r))     # full-grid nodes
@@ -244,13 +284,17 @@ class BoussinesqPQNewtonSolver:
         self.set_delta(self.delta)
 
     def set_delta(self, delta):
-        """Half phase shift used by boundary='soliton' (ignored for 'mirror' and 'asymptotic')."""
+        """Half phase shift used by boundary='soliton'; position of the incoming waves for 'causal'
+        (ignored for 'mirror' and 'asymptotic')."""
         self.delta = delta
         P, Q = np.meshgrid(self.p, self.p, indexing="ij")
-        if self.boundary != "soliton":    # corner anchor: two soliton tails, about 0
-            B = np.full((self.n, self.n), 2.0 * float(bpe_soliton(self.L, self.v, self.bt, self.bt_ext, self.gamma)))
-        else:
+        if self.boundary == "soliton":
             B = soliton_boundary(P, Q, delta, self.v, self.bt, self.bt_ext, self.gamma)
+        elif self.boundary == "causal":   # the waves before the collision
+            B = (bpe_soliton(P - delta, self.v, self.bt, self.bt_ext, self.gamma)
+                 + bpe_soliton(Q + delta, self.v, self.bt, self.bt_ext, self.gamma))
+        else:                             # corner anchor: two soliton tails, about 0
+            B = np.full((self.n, self.n), 2.0 * float(bpe_soliton(self.L, self.v, self.bt, self.bt_ext, self.gamma)))
         self.fixed_values = self._vec(B)[self.fixed]
 
     # --- discrete problem -----------------------------------------------------
