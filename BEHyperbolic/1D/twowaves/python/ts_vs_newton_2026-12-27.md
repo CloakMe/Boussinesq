@@ -276,6 +276,43 @@ incoming waves, differences on the nodes of the coarsest grid):
    30, 40 and 60 agree to 4.6e-6. This supports, but does not prove, that the continuous solution
    (two pure solitons before the collision, two solitons and radiation after it) exists.
 
+### 5.1 Does a continuous two-wave solution exist? (added 2026-12-28)
+
+**Nothing found speaks against the causal two-wave solution**: two pure solitons coming in, two
+soliton-like waves and a small remainder going out. For btExt up to 1:
+
+- Two independent methods agree: Newton with `boundary='causal'` and the pseudospectral time stepper
+  differ by 1e-6 .. 7e-6 (4.2).
+- Step size: at btExt = 1 the Runge ratio is 14.4-14.7, against 16 for a fourth-order scheme (4.3).
+- The collision region is not special: the time-stepping solution leaves a residual in the difference
+  equations that falls as h^4 there as elsewhere (4.3).
+- Box size: L = 20, 30, 40 and 60 agree to about 4.5e-6, and the difference in the collision region
+  falls as L grows (4.3).
+
+**The evidence speaks against an elastic collision** (pure solitons before and after, as for the good
+Boussinesq equation) for btExt > 0:
+
+- Before the collision the waves are solitons to 4e-7. After it a remainder of about 8e-4 stays at
+  btExt = 1 (8.3e-4 on `sol_btext1_L60_h02.npz` at t = 26), also when the speed and the centre of the
+  soliton are fitted freely (middle panel of `xt_slides.py`).
+- That is about 100 times the numerical error of a few 1e-6, so it is not an effect of the grid or of
+  the box.
+- The time stepper shows a small loss of amplitude of the outgoing waves (3.3).
+
+So the solution that exists is "two solitons in, two slightly changed waves and a small remainder
+out", not "two solitons in, two solitons out".
+
+**Limits:**
+
+- This is numerical evidence, not a proof.
+- One case only: k = 0.3, bt = 1, equal waves.
+- At btExt = 0.5 the Runge check on L = 20 gave a ratio of 2.4, probably because that box is too small.
+  On L = 40 and 50 Newton is 2e-6 from time stepping, but the Runge check on a large enough box is
+  still to be done.
+- The remainder sits on each outgoing wave (an oscillation about 10 wide), not between them. The boxes
+  are too short in time to tell whether it later separates as free radiation or stays as a lasting
+  change of the wave.
+
 ## 6. Commands
 
 From `twowaves/python`:

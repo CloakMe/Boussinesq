@@ -17,6 +17,7 @@ The discrete operator is the same as `GetResidual('xte', ...)`.
 | `test_newton.py` | self-checks (`python test_newton.py` or `pytest`) |
 | `pq_solver.py` | `BoussinesqPQNewtonSolver`: the same equation in p = x - v t, q = x + v t; `bpe_soliton`, `solve_consistent_phase` |
 | `run_pq.py` | driver for the pq solver (`--help` for options) |
+| `xt_slides.py` | slide show of a pq solution in x, t: U(x) at one time, stepped with back/forward buttons and a step field; `python xt_slides.py FILE` for a `run_pq.py --save` file, and `run_pq.py` opens it as a second window |
 | `localized_ls.py` | `localized_least_squares`: residual-floor test, does a localized two-soliton exist? |
 | `bpe_timestep.py` | `BPETimeStepper`: Fourier pseudospectral + RK4 time stepping of the same equation; `fit_soliton` |
 | `test_pq.py` | self-checks of the pq solver and of the least-squares test and the time stepper |

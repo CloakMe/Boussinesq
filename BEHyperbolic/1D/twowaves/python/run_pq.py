@@ -24,6 +24,10 @@ shift is read off.
 --start FILE takes U, delta and btExt from a file written by --save (same grid) instead of the
 good-Boussinesq two-soliton at btExt = 0: with --continuation the march goes from the saved btExt
 to --bt-ext, without it there is one solve at --bt-ext from the saved U.
+
+Two windows are shown (unless --no-plot): the solution in p, q with the side profiles and the Newton
+history, and a slide show of U(x) at one time, stepped by hand with buttons (xt_slides.py; it also opens
+a --save file: python xt_slides.py FILE).
 """
 import argparse
 import time
@@ -176,6 +180,10 @@ def main():
         ax[1, 1].semilogy(range(1, len(res.step_inf) + 1), res.step_inf, "s-r", label="||dU||_inf")
         ax[1, 1].set_xlabel("Newton iteration (last solve)"); ax[1, 1].legend(); ax[1, 1].grid(True, which="both")
         fig.tight_layout()
+        # second window: the solution in x, t, one time level per slide (xt_slides.py)
+        from xt_slides import incoming_waves, single_wave, xt_slideshow
+        xt_slideshow(p, U, v, title=f"btExt = {b:g} ({args.boundary})",
+                     incoming=incoming_waves(v, bt, b, gamma, solver.delta), soliton=single_wave(bt, b, gamma))
         plt.show()
 
 
