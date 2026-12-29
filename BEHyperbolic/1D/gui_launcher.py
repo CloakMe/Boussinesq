@@ -24,6 +24,7 @@ import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FOLDERS = ("onewave/python", "twowaves/python")
+TITLE = "Boussinesq 1D starters"
 
 
 # --- reading a script's options (runs in a child process: --describe PATH) ------------------------
@@ -116,7 +117,7 @@ def main_gui():
     class App(tk.Tk):
         def __init__(self):
             super().__init__()
-            self.title("Boussinesq 1D starters")
+            self.title(TITLE)
             self.geometry("1250x820")
             self.proc, self.q, self.cache = None, queue.Queue(), {}
             self.items = scripts()
@@ -231,8 +232,12 @@ def main_gui():
                     vs.append((c, v))
                 get = lambda vs=vs: " ".join(c for c, v in vs if v.get())
             elif a["choices"]:
-                var = tk.StringVar(value=default if default is not None else a["choices"][0])
-                cb = ttk.Combobox(cell, textvariable=var, values=a["choices"], state="readonly", width=18)
+                # an optional option without a default: an empty entry first, so that it is not passed
+                # unless chosen (a positional or required one starts at its first choice)
+                optional = default is None and a["opts"] and not a["required"]
+                values = [""] + a["choices"] if optional else a["choices"]
+                var = tk.StringVar(value=default if default is not None else values[0])
+                cb = ttk.Combobox(cell, textvariable=var, values=values, state="readonly", width=18)
                 cb.pack(anchor=tk.W)
                 var.trace_add("write", lambda *_: self._show_cmd())
                 get = lambda var=var: var.get()
@@ -256,7 +261,7 @@ def main_gui():
         def _browse(self, var, save):
             folder = os.path.dirname(self.path)
             ask = filedialog.asksaveasfilename if save else filedialog.askopenfilename
-            f = ask(initialdir=folder, filetypes=[("numpy", "*.npz"), ("all", "*.*")])
+            f = ask(initialdir=folder, filetypes=[("numpy", "*.npz"), ("MATLAB", "*.mat"), ("all", "*.*")])
             if f:
                 f = os.path.normpath(f)
                 var.set(os.path.relpath(f, folder) if f.lower().startswith(folder.lower()) else f)
