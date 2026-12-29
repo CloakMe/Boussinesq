@@ -59,6 +59,22 @@ def single_wave(x, t, c, alpha, beta1, beta2):
     return u, dudt
 
 
+def two_waves_bpe(x, t, c, shift, alpha, beta1, beta2):
+    """Sum of two solitons of the full BPE (single_wave) that move towards each other: the right-moving
+    one centred at x = -shift + speed t, the left-moving one its mirror image, speed = c sqrt(beta).
+    Each wave alone is an exact solution; the sum is one only while the waves are apart (their tails
+    overlap by about exp(-s shift) of the amplitude at t = 0). After the collision the true solution
+    differs from this formula by the phase shift and the radiation. Not in the MATLAB code.
+    Returns [u, du/dt]."""
+    x = np.asarray(x, dtype=float)
+    if (c * c - 1) * (beta1 * c * c - beta2) <= 0:
+        raise ValueError(f"no soliton of the full BPE for c = {c}, beta1 = {beta1}, beta2 = {beta2}: "
+                         "c^2 - 1 and beta1 c^2 - beta2 must have the same sign")
+    ur, vr = single_wave(x + shift, t, c, alpha, beta1, beta2)
+    ul, vl = single_wave(-x + shift, t, c, alpha, beta1, beta2)
+    return ur + ul, vr + vl
+
+
 def single_wave_good(x, t, c, alpha, beta1, beta2):
     """Soliton of the equation WITHOUT u_xxtt (Taylor v3; Vesi for beta = 1),
         u_tt = d2/dx2 [ beta u - u_xx + alpha beta u^2 ],   beta = beta1/beta2:

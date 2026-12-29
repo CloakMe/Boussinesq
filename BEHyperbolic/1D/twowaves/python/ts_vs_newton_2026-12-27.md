@@ -244,6 +244,63 @@ incoming waves, differences on the nodes of the coarsest grid):
 - The wave centre moves with the line it is fitted on (0.3731, 0.3727, 0.3720, 0.3700 for q = 15,
   25, 35, 55): the phase shift is defined only to about 3e-3, as in 3.3.
 
+### 4.4 Control with the good Boussinesq equation: is the collision elastic? (added 2026-12-29)
+
+Question: are the remainder after the collision, a nonzero level behind the waves, or a misfit to the
+solitons also there for btExt = 0, where the collision is known to be elastic? Then they would be
+normal for these computations and would say nothing about the BPE.
+
+`compare_ts_newton.py elastic`: on one time level before and one after the collision, at the same
+distance (t = -+L/(3v) = -+20.97, waves at x = -+20; L = 60, h = 0.4), two solitons S(x - c) + S(x + c)
+are fitted with free centre and free speed (so free amplitude and width) and subtracted. Max norm of
+what is left:
+
+| btExt | solution | before | after | behind the waves, after | at x = 0, after | phase shift |
+|---|---|---|---|---|---|---|
+| 0 | exact formula | 1.9e-15 | 1.9e-15 | 1.0e-16 | -9e-18 | -1.1734 |
+| 0 | time stepping | 3.2e-14 | 2.2e-14 | 1.1e-14 | -1e-14 | -1.1734 |
+| 0 | Newton (causal) | 1.3e-7 | 2.7e-7 | 6.6e-9 | -9e-10 | -1.1734 |
+| 0.05 | Newton | 1.4e-7 | 2.0e-5 | 7.1e-6 | -2.8e-6 | -1.1416 |
+| 0.1 | Newton | 1.6e-7 | 4.1e-5 | 1.4e-5 | -5.1e-6 | -1.1090 |
+| 0.2 | Newton | 2.0e-7 | 8.8e-5 | 2.9e-5 | -8.1e-6 | -1.0411 |
+| 0.5 | Newton | 4.6e-7 | 2.8e-4 | 9.4e-5 | -6.8e-6 | -0.8100 |
+| 1.0 | Newton | 9.4e-6 | 8.1e-4 | 4.4e-4 | +1.5e-6 | -0.2150 |
+
+(Phase shift: (c after) + (c before) - 2 v t, i.e. how far the wave is from where free motion would
+have put it. Time stepping gives the same "after" values as Newton to 3% for every btExt > 0, the same
+phase shift to 6e-4, and 1e-10 .. 1e-7 before.)
+
+- **btExt = 0: nothing is left.** No remainder, no level behind the waves: 3e-7 or less with Newton,
+  round-off with the exact formula and with time stepping. That is the error of the procedure.
+- **btExt > 0: the remainder after the collision is 70 to 3000 times that**, and grows smoothly, about
+  4e-4 btExt for small btExt.
+- **It is made by the collision**: at the same distance before it, the remainder is at the error level.
+  An elastic collision would look the same before and after.
+- On L = 40 (waves 13 from x = 0): btExt = 0 leaves 3e-15 (exact), 3e-14 (time stepping), 1.6e-6
+  (Newton); btExt = 1 leaves 8.2e-4 (Newton) and 8.3e-4 (time stepping), phase shift -0.2138 and -0.2133.
+
+Why the exact formula leaves round-off: for two equal waves the good-Boussinesq two-soliton is
+u = 2 d2/dx2 ln[cosh(k x) + a cosh(k v t)] = 2 k^2 (1 + a cosh(kx) cosh(kvt)) / (cosh(kx) + a cosh(kvt))^2,
+a = sqrt(1 - 4k^2)/sqrt(1 - k^2), and this is exactly (k^2/2) [sech^2(k(x - c)/2) + sech^2(k(x + c)/2)] with
+cosh(k c) = a cosh(k v t), whenever a cosh(k v t) >= 1. So away from the collision the solution IS two
+solitons of unchanged shape; only their centres move non-uniformly. For q -> +-infinity it gives
+(k^2/2) sech^2(k (p +- delta)/2), delta = -ln(a)/k = 0.5866 for k = 0.3.
+
+The onewave schemes (`../../onewave/python/run_test_be1d.py`) show the same:
+
+| run | result |
+|---|---|
+| Taylor v3, good Boussinesq, exact two-soliton (`--ic two-good`) through its collision to t = 60, h = 0.2 | 9.5e-7 from the exact solution: no radiation |
+| Taylor v2, full BPE, from the causal Newton solution (`--ic newton`, btExt = 1), 15 after the collision | 2.2e-5 (h = 0.2), 1.2e-6 (h = 0.1) from Newton |
+| conservative scheme, the same | 1.9e-3 (h = 0.2), 4.9e-4 (h = 0.1): second order, as large as the remainder itself |
+| Taylor v2, full BPE, from the sum of two BPE solitons (`--ic two-bpe`, h = 0.1) | before the collision 8.5e-7 from the formula; after it a remainder of 8.3e-4 on each wave |
+
+A better phase shift cannot remove the remainder: with `boundary='causal'` the phase shift is not an
+input (the future sides are free), the fit has a free centre and speed, and time stepping has no such
+parameter. Where it is an input (`boundary='soliton'`, re-fitted between solves by
+`--consistent-phase`), pure solitons are forced on all sides, i.e. an elastic collision is assumed;
+that reproduces the exact solution at btExt = 0 to 3e-6 but depends on L for btExt > 0 (sections 2, 4).
+
 ## 5. Conclusions
 
 1. **The time stepper is sound for two waves:**
@@ -313,6 +370,52 @@ out", not "two solitons in, two solitons out".
   are too short in time to tell whether it later separates as free radiation or stays as a lasting
   change of the wave.
 
+### 5.2 Conclusion: the head-on collision of two BPE solitons is not elastic (added 2026-12-29)
+
+**Statement.** For two equal BPE solitons of speed v = 0.95393 (k = 0.3) colliding head-on, with bt = 1
+and btExt = 0.05, 0.1, 0.2, 0.5 and 1, the solution that consists of two pure solitons before the
+collision does not consist of two pure solitons after it. This is a numerical counterexample to an
+elastic collision; it is not a mathematical proof.
+
+**Grounds** (4.3, 4.4):
+
+- After the collision, what is left besides two best-fitting solitons is 2.0e-5 (btExt = 0.05) to 8.1e-4
+  (btExt = 1). The same procedure at btExt = 0, where the collision is elastic, leaves 3e-7 or less:
+  a factor of 70 to 3000.
+- It is made by the collision: at the same distance before it the remainder is at the error level.
+- It does not belong to one method: causal Newton, pseudospectral time stepping and the Taylor scheme
+  agree on it to 3%.
+- It stays under refinement: at btExt = 1 fourth-order convergence in h, and the same solution on
+  L = 20 .. 60 to 4.5e-6.
+- It grows smoothly from zero, about in proportion to btExt for small btExt: it comes with the u_xxtt
+  term.
+- The solution is determined by its start, so a solution that is two pure solitons before the
+  collision is this one. No other candidate could be elastic.
+
+**How far it reaches:**
+
+- alpha and theta only scale the amplitude (U is proportional to 1/gamma, gamma = theta al bt), so the
+  statement holds for every nonzero alpha and theta.
+- After rescaling x and t by sqrt(bt), the equation contains bt and btExt only as the product btExt bt.
+  So the runs cover every pair with btExt bt = 0.05 .. 1, for the correspondingly rescaled wave.
+- Not computed: other speeds, unequal waves.
+
+**Why it is not a proof:**
+
+- The errors are estimated, not rigorously bounded. A proof needs analysis, or a computer-assisted
+  argument with guaranteed bounds.
+- The remainder is measured at finite times: 21 to 26 after the collision in the pq squares, and time
+  stepping shows a lasting misfit and loss of amplitude up to t = 160 (3.3). Elasticity is a statement
+  about t -> infinity.
+
+**Not excluded:** a two-wave solution even in t whose incoming waves are not pure solitons but carry a
+small incoming remainder, the mirror image of the outgoing one (what `run_pq.py` computes with the
+other boundaries).
+
+Wording that the evidence supports: "numerical evidence, consistent across independent methods and far
+above the measured error, shows that the head-on collision of two equal BPE solitons is inelastic for
+btExt bt between 0.05 and 1".
+
 ## 6. Commands
 
 From `twowaves/python`:
@@ -334,6 +437,8 @@ From `twowaves/python`:
     py -3.14 compare_ts_newton.py runge --bt-ext 1,0.5 --L 20
     py -3.14 run_pq.py --bt-ext 1 --L 60 --h 0.2 --boundary causal --no-plot --save sol_btext1_L60_h02.npz
     py -3.14 compare_ts_newton.py box sol_btext1_L60_h02.npz --L 20,30,40
+    py -3.14 compare_ts_newton.py elastic --bt-ext 0,0.05,0.1,0.2,0.5,1          # 4 min
+    py -3.14 compare_ts_newton.py elastic --bt-ext 0,1 --L 40
 
 Each command takes 5-60 s, except `runge` (2 min per btExt, the h = 0.1 solve), `box` (3 min) and the
 L = 60 solve.

@@ -7,8 +7,15 @@
     python run_test_be1d.py --scheme taylor conservative vesi --no-plot
 
 Initial condition (--ic), as TEST_BE1D.m's ic_new switch:
-  two    (ic_new = true, default): the two-soliton of IC_2Waves.m (k1 = 1/3, k2 = -1/2). It solves the
-         equation WITHOUT u_xxtt (Vesi, Taylor v3).
+  two-good (ic_new = true, default; the old name "two" still works): two waves of the good Boussinesq
+         equation, the exact two-soliton of IC_2Waves.m (k1 = 1/3, k2 = -1/2, unequal waves). It solves the
+         equation WITHOUT u_xxtt (Vesi, Taylor v3). With Taylor v2 or the conservative scheme the waves
+         are not solitons of the equation solved: they change shape and shed waves from the start.
+  two-bpe (not in the MATLAB code): two waves of the full BPE with u_xxtt (Taylor v2, conservative
+         scheme): the sum of two equal solitons u_ex moving towards each other from x = -+shift with
+         speed c sqrt(beta) (--c, default 0.953939 = sqrt(1 - 0.3^2); --shift 30). Exact while the waves
+         are apart; the collision is at t = shift / speed (31.4 at the defaults, so use --t-end 60 or so).
+             python run_test_be1d.py --ic two-bpe --scheme taylor conservative --start-x -100 --end-x 100 --h 0.1 --t-end 60
   single (ic_new = false): the soliton of u_ex.m / dudt_ex.m at x + shift (--c 3, --shift 30). It solves
          the full BPE with u_xxtt (Taylor v2, conservative scheme).
   good   (not in the MATLAB code): the soliton of the equation without u_xxtt,
@@ -24,6 +31,11 @@ Initial condition (--ic), as TEST_BE1D.m's ic_new switch:
 Vesi also takes its second layer from the IC formula at t = tau. At the end the solution is compared
 with the same formula at t_end, as TEST_BE1D.m does; this is the true error only for the schemes
 whose equation the formula solves (marked in the output).
+
+Two windows are shown (unless --no-plot): the summary picture, and a slide show of u(x) at one saved
+time, stepped by hand with buttons (xt_slides_1d.py; it also opens a --save file). The slides are the
+saved time layers: every --save-every-th one (default as TEST_BE1D.m, max(1, floor(1/(200 tau))), i.e.
+every layer for tau >= 0.005). For long runs on fine grids give a larger --save-every to save memory.
 """
 import argparse
 
@@ -33,7 +45,7 @@ from conservative_v3 import conservative_v3
 from taylor_v2 import taylor_v2
 from taylor_v3 import taylor_v3
 from vesi import vesi
-from ic_2waves import default_parameters, single_wave, single_wave_good, two_waves
+from ic_2waves import default_parameters, single_wave, single_wave_good, two_waves, two_waves_bpe
 from ic_newton import NewtonTwoWave
 
 # which IC formula solves the equation of which scheme
@@ -58,16 +70,23 @@ def main():
     ap.add_argument("--matlab-derivatives", action="store_true",
                     help="Taylor v3: u_ttt.. as in calc_der_sub.m (only O(tau); diverges at the defaults)")
     ap.add_argument("--no-picard", action="store_true", help="Vesi: nonlinear term at the middle layer, no iteration")
-    ap.add_argument("--ic", default="two", choices=("two", "single", "good", "newton"),
-                    help="two-soliton, single soliton of the full BPE, single soliton without u_xxtt, "
-                         "or a Newton two-wave solution (--newton-file)")
+    ap.add_argument("--ic", default="two-good", type=lambda s: "two-good" if s == "two" else s,
+                    choices=("two-good", "two-bpe", "single", "good", "newton"),
+                    help="two-good: two-soliton of the good Boussinesq equation (no u_xxtt); two-bpe: sum of two "
+                         "solitons of the full BPE; single: one soliton of the full BPE; good: one soliton "
+                         "without u_xxtt; newton: a Newton two-wave solution (--newton-file)")
     ap.add_argument("--newton-file", default="", metavar="FILE",
                     help="--ic newton: .npz written by twowaves/python/run_pq.py --save")
     ap.add_argument("--t0", type=float, default=None,
                     help="--ic newton: Newton time (unscaled t) of the initial condition; default -L/(2v)")
     ap.add_argument("--c", type=float, default=None,
-                    help="single soliton: c (default 3, speed c*sqrt(beta1/beta2)); good: speed (default 0.8)")
-    ap.add_argument("--shift", type=float, default=30.0, help="single soliton: u_ex(x + shift, t)")
+                    help="single soliton: c (default 3, speed c*sqrt(beta1/beta2)); two-bpe: c of both waves "
+                         "(default 0.953939); good: speed (default 0.8)")
+    ap.add_argument("--shift", type=float, default=30.0,
+                    help="single soliton: u_ex(x + shift, t); two-bpe: the waves start at x = -+shift")
+    ap.add_argument("--save-every", type=int, default=None, metavar="N",
+                    help="keep every N-th time layer for the slide show, the pictures and --save "
+                         "(default max(1, floor(1/(200 tau))))")
     ap.add_argument("--save", default="", help="save x, t, v, mass (and energy) to this .npz file")
     ap.add_argument("--no-plot", action="store_true")
     args = ap.parse_args()
@@ -92,9 +111,13 @@ def main():
         if args.t_end <= 0:
             ap.error(f"t_end = {args.t_end:g}: give --t-end, or a --t0 before the collision (t0 < 0)")
         print(f"  X in [{args.start_x:g}, {args.end_x:g}], t_end = {args.t_end:g}")
-    elif args.ic == "two":
+    elif args.ic == "two-good":
         exact = lambda xx, t: two_waves(xx, t, **P)
         ic_name = "IC_2Waves two-soliton"
+    elif args.ic == "two-bpe":
+        c = np.sqrt(1 - 0.3**2) if args.c is None else args.c
+        exact = lambda xx, t: two_waves_bpe(xx, t, c, args.shift, args.alpha, args.beta1, args.beta2)
+        ic_name = "sum of two BPE solitons"
     elif args.ic == "single":
         c = 3.0 if args.c is None else args.c
         exact = lambda xx, t: single_wave(xx + args.shift, t, c, args.alpha, args.beta1, args.beta2)
@@ -114,7 +137,8 @@ def main():
     x = args.start_x + h * np.arange(n)
     u0, ut0 = exact(x, 0.0)
     common = dict(start_x=args.start_x, end_x=args.end_x, h=h, tau=args.tau, t_end=args.t_end,
-                  beta1=args.beta1, beta2=args.beta2, alpha=args.alpha, u_t0=u0, dudt_t0=ut0)
+                  beta1=args.beta1, beta2=args.beta2, alpha=args.alpha, u_t0=u0, dudt_t0=ut0,
+                  estep=args.save_every)
 
     results = {}
     if "taylor" in args.scheme:
@@ -125,7 +149,7 @@ def main():
         u1, _ = exact(x, args.tau)
         results["Vesi"] = vesi(start_x=args.start_x, end_x=args.end_x, h=h, tau=args.tau, sigma=args.sigma,
                                t_end=args.t_end, alpha=args.alpha, u_t0=u0, u_t1=u1,
-                               picard=not args.no_picard)
+                               picard=not args.no_picard, estep=args.save_every)
 
     if "taylor3" in args.scheme:
         results["Taylor v3"] = taylor_v3(h_order=args.h_order, tau_order=args.tau_order,
@@ -142,7 +166,13 @@ def main():
         else:   # two-soliton (beta = 1 only) and good soliton: equation without u_xxtt; Vesi has no beta
             exact_here = name not in FULL_BPE and (args.ic == "good" and name == "Taylor v3"
                                                    or args.beta1 == args.beta2)
-        if exact_here and args.ic == "newton":
+        if args.ic == "two-bpe":
+            exact_here = False
+            note = ("two waves that do not interact; " +
+                    ("exact for this equation only until they meet, afterwards the difference is the phase "
+                     "shift and the radiation" if name in FULL_BPE else
+                     "NOT a solution of this equation: it has no u_xxtt"))
+        elif exact_here and args.ic == "newton":
             note = "Newton solution of this equation at the same time; not exact, the difference checks both"
         elif args.ic == "newton":
             note = "NOT a solution of this equation: " + ("btExt > 0 needs Taylor v2 or the conservative scheme"
@@ -194,6 +224,17 @@ def main():
                 ax[1, 1].plot(r.t, r.energy - r.energy[0], label=f"energy, {name}")
         ax[1, 1].set_xlabel("t"); ax[1, 1].set_title("change of the discrete integrals"); ax[1, 1].legend()
         fig.tight_layout()
+        # second window: u(x) at one saved time, stepped by hand (xt_slides_1d.py)
+        from xt_slides_1d import slideshow
+        first = next(iter(results))
+        soliton = speed0 = None
+        if args.ic in ("two-bpe", "newton") and first in FULL_BPE and (args.ic == "two-bpe" or newton.full_bpe):
+            # two equal waves of the full BPE meeting at x = 0: show what is left besides two solitons
+            speed0 = c if args.ic == "two-bpe" else newton.v      # the parameter c of u_ex (speed c sqrt(beta))
+            soliton = lambda xi, cc: single_wave(xi, 0.0, cc, args.alpha, args.beta1, args.beta2)[0]
+        slideshow(x, {name: (r.t, r.v) for name, r in results.items() if r.t.size},
+                  title=f"--ic {args.ic}", reference=lambda xx, t: exact(xx, t)[0], reference_name=ic_name,
+                  soliton=soliton, speed0=speed0)
         plt.show()
 
 

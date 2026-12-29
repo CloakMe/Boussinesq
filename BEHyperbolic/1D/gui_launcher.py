@@ -169,7 +169,7 @@ def main_gui():
             self.cmd = ttk.Entry(right)
             self.cmd.pack(fill=tk.X)
             ttk.Label(right, text="Output").pack(anchor=tk.W, pady=(6, 0))
-            self.out = ScrolledText(right, font=("Consolas", 9), wrap=tk.NONE)
+            self.out = ScrolledText(right, font=("Consolas", 9), wrap=tk.WORD)   # long lines wrap at the right edge
             self.out.pack(fill=tk.BOTH, expand=True)
 
         # --- form -----------------------------------------------------------------------------

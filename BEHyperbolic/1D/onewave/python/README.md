@@ -21,6 +21,7 @@ and Taylor v3 the same equation with beta, u_tt = d2/dx2 [ beta u - u_xx + alpha
 | `utils.py` | `grid`, `default_estep`, matrices `delta2` (`deltah.m`), `delta4` (`deltaOh4.m`), `delta2_zero_ends` (`vesi_deltah.m`), `factorize` (sparse LU, replaces `pentsolv`, `diag3solv`, `BMM`), `picard` (the iteration of the `SIT_*.m` files) |
 | `ic_2waves.py` | `two_waves`: port of `IC_2Waves.m` (`GetInitialCondition2w`), the two-soliton u = 2 (log F)_xx and u_t; `single_wave`: port of `u_ex.m` + `dudt_ex.m`, the soliton of the full BPE; `single_wave_good`: the soliton of the equation without u_xxtt (new, not in MATLAB) |
 | `ic_newton.py` | `NewtonTwoWave`: initial condition from a Newton two-wave solution of `../../twowaves/python/run_pq.py --save` (new, not in MATLAB) |
+| `xt_slides_1d.py` | slide show of a run: u(x) at one saved time, stepped with back/forward buttons and a step field; for two equal BPE waves also u minus two fitted solitons (the radiation). `run_test_be1d.py` opens it as a second window, `python xt_slides_1d.py FILE` opens a `--save` file; `--save-every N` sets which layers are kept |
 | `run_test_be1d.py` | driver, counterpart of `TEST_BE1D.m`, same defaults (`--help`) |
 | `test_schemes.py` | self-checks (`py -3.14 -m pytest test_schemes.py`) |
 
@@ -45,8 +46,18 @@ implements those methods. Layer k is at t_start + k tau; every scheme stops when
 
 ## Initial conditions (`--ic`)
 `TEST_BE1D.m` switches with `ic_new`:
-- `--ic two` (ic_new = true, the default): the two-soliton of `IC_2Waves.m`. Exact for the equation WITHOUT
-  u_xxtt: use it to measure the error of Vesi and Taylor v3.
+- `--ic two-good` (ic_new = true, the default; the old name `two` still works): two waves of the good
+  Boussinesq equation, the two-soliton of `IC_2Waves.m`. Exact for the equation WITHOUT u_xxtt: use it to
+  measure the error of Vesi and Taylor v3. With Taylor v2 or the conservative scheme (full BPE) the waves are
+  not solitons of the equation solved, so they change shape and shed waves from the start.
+- `--ic two-bpe` (not in the MATLAB code): two waves of the full BPE, the sum of two equal solitons u_ex that
+  move towards each other from x = -+shift with speed c sqrt(beta) (`--c`, default 0.953939; `--shift`, default
+  30; `two_waves_bpe`). Use it with Taylor v2 and the conservative scheme. Exact while the waves are apart (at
+  t = 20, h = 0.1, tau = 0.01: Taylor v2 is 8.5e-7 from it, the conservative scheme 2.2e-4); they meet at
+  t = shift/speed = 31.4, and afterwards the difference from the formula is the phase shift and the radiation.
+
+      python run_test_be1d.py --ic two-bpe --scheme taylor conservative --start-x -100 --end-x 100 --h 0.1 --t-end 60
+
 - `--ic single` (ic_new = false): u_ex(x + shift, t), c = 3, shift = 30 (`--c`, `--shift`), the soliton
   3 (c^2 - 1)/(2 alpha) sech^2(s (x - c sqrt(beta) t)/2), s = sqrt(beta1 (c^2-1)/(beta1 c^2 - beta2)).
   Exact for the full BPE (I - d2/dx2) u_tt = d2/dx2 [beta u - u_xx + alpha beta u^2] (residual checked for
