@@ -5,7 +5,7 @@ import warnings
 import numpy as np
 import pytest
 
-from ic_2d import best_fit
+from ic_2d import best_fit, u_best_fit
 from soliton_newton import SolitonNewtonSolver, asymptotic_function, central_coeff, even_matrix, solve_soliton
 from taylor_zero_bnd import TaylorZeroBndSolver
 
@@ -113,3 +113,16 @@ def test_continuation_in_c_near_the_limit():
     assert r.converged and s.c == 0.55 and 1.5 < r.U[0, 0] < 2.0     # h = 0.4 is coarse here: 1.87 at h = 0.2
     with pytest.raises(ValueError):
         SolitonNewtonSolver(20, 20, 0.4, 0.6)           # beta c^2 > 1
+
+
+def test_best_fit_angular_correction():
+    """The beta-dependent part of the cos(2 theta) term: nothing for beta = 1; for beta = 3 the formula
+    with it is closer to the soliton (c = 0.3: 0.037 against 0.086) and u_t is still -c sqrt(beta) du/dy."""
+    s, r = _solve(16.0, 0.2, c=0.3, order=4)
+    new, old = s.best_fit_guess(), u_best_fit(s.X, s.Y, 0.3, 3.0, angular_fix=False)
+    assert np.abs(new - r.U).max() < 0.05 < 0.08 < np.abs(old - r.U).max()
+    assert np.array_equal(u_best_fit(s.X, s.Y, 0.3, 1.0), u_best_fit(s.X, s.Y, 0.3, 1.0, angular_fix=False))
+    x, y, d = np.linspace(-6, 6, 25), np.linspace(-6, 6, 25) + 0.013, 1e-4
+    u, ut = best_fit(x, y, 0.45, 3.0)
+    uy = (best_fit(x, y + d, 0.45, 3.0)[0] - best_fit(x, y - d, 0.45, 3.0)[0]) / (2 * d)
+    assert np.abs(ut + 0.45 * np.sqrt(3.0) * uy).max() < 1e-5

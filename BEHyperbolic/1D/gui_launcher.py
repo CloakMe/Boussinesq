@@ -12,11 +12,34 @@ without a __main__ block (onewave/python/test_schemes.py) run through pytest.
 
 The script runs as a separate process in its own folder (Stop kills it). Its output streams into
 the window; its plot windows open as usual. The equivalent command line is shown above the output.
+
+Sequences of runs. The fields --h (grid step), --beta1 (dispersion; --bt1 in the twowaves scripts)
+and --c (speed), where they are single float options, take several values, separated by spaces or
+commas, e.g. 0.4 0.2 0.1. The script then runs once for every combination of the values of the
+lists (one list: h, beta1 or c; two: h:c, h:beta1, c:beta1; three: h:c:beta1), h outermost and c
+innermost, one run after another (a run with plots waits until its windows are closed; use
+--no-plot for an unattended sequence). If the script has --tau, it is halved from one h of the list
+to the next, starting from the value in the form (an empty --tau without a default is left to the
+script, e.g. h/2 in run_be2d.py); it does not change with beta1 or c. A --save name gets
+_h<value>_beta1<value>_c<value> (the lists only) before its extension, so the runs do not overwrite
+each other. With three lists, or more than 12 runs, the launcher asks before it starts.
+Auto save (check box above the command line, for scripts with --save): every run is saved under a
+name made of the base name (suggested: the script name without run_, e.g. be2d; editable) and the
+values of the run, e.g. be2d_L30x27_h01_tau005_bt3_c045_O4.npz: domain, h, tau, beta1, c and the
+order of approximation, each where the script has the option and its value is known (for an empty
+--order, --start-x, --end-x the "default N" of the help text is used; an empty --c of
+run_test_be1d.py, whose default depends on --ic, is left out). It replaces the --save field.
+Before a sequence starts, every run is checked against the stability condition of the chosen
+schemes, for the scripts that have the option --check-stability (run_test_be1d.py, run_be2d.py; the
+launcher calls it itself, so it is not in the form). If a run fails, all the verdicts are reported
+and no run is started. A run that ends with an error stops the sequence.
 """
 import argparse
+import itertools
 import json
 import os
 import queue
+import re
 import runpy
 import subprocess
 import sys
@@ -109,9 +132,36 @@ def is_file_option(a):
     return any(w in text for w in ("file", ".npz", "save"))
 
 
+CHECK = "check_stability"           # dest of the option the launcher passes itself
+
+
+SEQUENCES = {"h": "h", "beta1": "beta1", "bt1": "beta1", "c": "c"}   # dest -> the parameter a list varies
+ASK_ABOVE = 12                      # more runs than this: ask before starting
+
+
+def is_step(a, dest="h"):
+    """The single float option --h (or --tau)."""
+    return a["dest"] == dest and a["kind"] == "value" and a["type"] == "float" and a["nargs"] is None
+
+
+def base_name(path):
+    """Suggested base of the Auto save names: the script name without run_ / test_ (run_be2d.py -> be2d)."""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    for prefix in ("run_test_", "run_", "test_"):
+        if stem.startswith(prefix):
+            return stem[len(prefix):]
+    return stem
+
+
+def sequence_of(a):
+    """"h", "beta1" or "c" if the option is a single float that takes a list of values in the form
+    (--h, --beta1 or --bt1, --c), else None."""
+    return SEQUENCES.get(a["dest"]) if is_step(a, a["dest"]) else None
+
+
 def main_gui():
     import tkinter as tk
-    from tkinter import filedialog, ttk
+    from tkinter import filedialog, messagebox, ttk
     from tkinter.scrolledtext import ScrolledText
 
     class App(tk.Tk):
@@ -120,6 +170,8 @@ def main_gui():
             self.title(TITLE)
             self.geometry("1250x820")
             self.proc, self.q, self.cache = None, queue.Queue(), {}
+            self.busy, self.cancel = False, threading.Event()
+            self.checkable = self.has_tau = self.can_save = False    # of the current script
             self.items = scripts()
             self.rows = []           # (action, getter) of the current form
             self.path = None
@@ -166,6 +218,16 @@ def main_gui():
             ttk.Button(bar, text="Clear output", command=lambda: self.out.delete("1.0", tk.END)).pack(side=tk.LEFT, padx=4)
             self.status = ttk.Label(bar, text="select a script", foreground="#555")
             self.status.pack(side=tk.LEFT, padx=8)
+            auto = ttk.Frame(right)
+            auto.pack(fill=tk.X, pady=(6, 0))
+            self.auto = tk.BooleanVar(value=False)
+            self.base = tk.StringVar()
+            self.auto_cb = ttk.Checkbutton(auto, text="Auto save   base name:", variable=self.auto,
+                                           command=self._show_cmd, state=tk.DISABLED)
+            self.auto_cb.pack(side=tk.LEFT)
+            ttk.Entry(auto, textvariable=self.base, width=16).pack(side=tk.LEFT, padx=4)
+            ttk.Label(auto, text="+ _L<domain>_h_tau_bt_c_O<order>.npz", foreground="#777").pack(side=tk.LEFT)
+            self.base.trace_add("write", lambda *_: self._show_cmd())
             ttk.Label(right, text="Command line (run in the script's folder)").pack(anchor=tk.W, pady=(6, 0))
             self.cmd = ttk.Entry(right)
             self.cmd.pack(fill=tk.X)
@@ -199,6 +261,12 @@ def main_gui():
             for w in self.form.winfo_children():
                 w.destroy()
             self.rows = []
+            actions = info["actions"] if info and "actions" in info else []
+            self.checkable = any(a["dest"] == CHECK for a in actions)
+            self.has_tau = any(is_step(a, "tau") for a in actions)
+            self.can_save = any(a["dest"] == "save" and a["kind"] == "value" for a in actions)
+            self.auto_cb.config(state=tk.NORMAL if self.can_save else tk.DISABLED)
+            self.base.set(base_name(path))
             self.desc.delete("1.0", tk.END)
             if info is None:
                 self.desc.insert(tk.END, (_module_doc(path) or lab) + "\n\n(no command-line options)")
@@ -206,10 +274,10 @@ def main_gui():
                 self.desc.insert(tk.END, "could not read the options:\n" + info["error"])
             else:
                 self.desc.insert(tk.END, info["description"].strip() or _module_doc(path))
-                for i, a in enumerate(info["actions"]):
+                for i, a in enumerate(a for a in actions if a["dest"] != CHECK):
                     self._row(i, a)
             self.form.columnconfigure(1, weight=1)
-            self.run_btn.config(state=tk.NORMAL if not self.proc else tk.DISABLED)
+            self.run_btn.config(state=tk.NORMAL if not self.busy else tk.DISABLED)
             self.status.config(text=lab)
             self._show_cmd()
 
@@ -253,6 +321,9 @@ def main_gui():
             hint = a["help"]
             if default not in (None, "", "False") and a["kind"] == "value":
                 hint = (hint + "  " if hint else "") + f"[default {default}]"
+            if sequence_of(a):
+                hint = (hint + "  " if hint else "") + "several values: one run for each" + \
+                    (", tau halved from one h to the next" if self.has_tau and sequence_of(a) == "h" else "")
             if hint:
                 ttk.Label(self.form, text=hint, foreground="#777", wraplength=420, justify=tk.LEFT).grid(
                     row=2 * i + 1, column=1, sticky=tk.W, pady=(0, 4))
@@ -266,10 +337,101 @@ def main_gui():
                 f = os.path.normpath(f)
                 var.set(os.path.relpath(f, folder) if f.lower().startswith(folder.lower()) else f)
 
-        def _args(self):
+        def _lists(self):
+            """[(parameter, dest, values)] of the fields --h, --beta1, --c that hold several values,
+            in this order. ValueError if a value is not a number (h: not a positive one)."""
+            found = {}
+            for a, get in self.rows:
+                name = sequence_of(a)
+                vals = get().replace(",", " ").split() if name else []
+                if len(vals) > 1:
+                    for v in vals:
+                        if not (float(v) > 0 or name != "h"):
+                            raise ValueError(f"h = {v}")
+                    found[name] = (name, a["dest"], vals)
+            return [found[k] for k in ("h", "beta1", "c") if k in found]
+
+        def _runs(self):
+            """[(arguments, label)] of the runs: one, or one for every combination of the values of
+            the lists in --h, --beta1, --c (h outermost, c innermost), with tau halved from one h to
+            the next. ValueError if a list or the tau of an h list are not numbers."""
+            lists = self._lists()
+            auto = self.can_save and self.auto.get()
+            if not lists:
+                return [(self._args({"save": self._auto_name({})} if auto else None), "")]
+            values = {a["dest"]: get() for a, get in self.rows if a["kind"] == "value"}
+            defaults = {a["dest"]: a["default"] for a, _ in self.rows}
+            tau = (values.get("tau") or defaults.get("tau")) if self.has_tau and lists[0][0] == "h" else None
+            if tau:
+                float(tau)
+            save = values.get("save")
+            runs = []
+            for combo in itertools.product(*(range(len(vals)) for _, _, vals in lists)):
+                over, label = {}, []
+                for (name, dest, vals), i in zip(lists, combo):
+                    over[dest] = vals[i]
+                    label.append(f"{name} = {vals[i]}")
+                    if name == "h" and tau:
+                        over["tau"] = f"{float(tau) / 2**i:.12g}"
+                        label.append(f"tau = {over['tau']}")
+                if auto:
+                    over["save"] = self._auto_name(over)
+                elif save:
+                    root, ext = os.path.splitext(save)
+                    over["save"] = root + "".join(f"_{name}{vals[i]}" for (name, _, vals), i in zip(lists, combo)) + ext
+                runs.append((self._args(over), ", ".join(label)))
+            return runs
+
+        def _auto_name(self, over):
+            """The --save name of Auto save for one run: the base name and the values of the run
+            (those of `over`, else of the form, else the defaults), each only if the script has the
+            option and its value is known:
+                <base>_L<domain>_h<h>_tau<tau>_bt<beta1>_c<c>_O<order>.npz
+            Numbers are written without the decimal point (0.45 -> 045, 3 -> 3, -60 -> m60). Domain:
+            L<L>, L<x_end>x<y_end> (x<...> after an L), L<end_x> or L<start_x>x<end_x>."""
+            val, helps = {}, {}
+            for a, get in self.rows:
+                if a["kind"] == "value":
+                    v = over.get(a["dest"], get())
+                    val[a["dest"]] = v if v != "" else (a["default"] or "")
+                    helps[a["dest"]] = a["help"]
+            for d in ("order", "start_x", "end_x"):     # empty, the default only in the help: "default 2"
+                m = re.search(r"default (-?[\d.]+\d|-?\d)", helps.get(d, ""))
+                if d in val and not val[d] and m:
+                    val[d] = m.group(1)
+            g = lambda *dests: next((val[d] for d in dests if val.get(d)), "")
+
+            def tok(v):
+                try:
+                    return f"{float(v):g}".replace("-", "m").replace(".", "")
+                except ValueError:
+                    return "".join(ch for ch in v if ch.isalnum())
+
+            parts = [self.base.get().strip() or base_name(self.path)]
+            if g("L"):
+                parts.append("L" + tok(g("L")))
+            ends = [tok(val[d]) for d in ("x_end", "y_end") if val.get(d)]
+            if ends:
+                parts.append(("x" if g("L") else "L") + "x".join(ends))
+            if g("end_x"):
+                sym = not g("start_x") or tok(g("start_x")) == "m" + tok(g("end_x"))
+                parts.append("L" + ("" if sym else tok(g("start_x")) + "x") + tok(g("end_x")))
+            tau = g("tau")
+            if not tau and "h/2" in helps.get("tau", "") and g("h"):      # run_be2d.py: default h/2
+                try:
+                    tau = f"{float(g('h')) / 2:.12g}"
+                except ValueError:
+                    pass
+            for key, v in (("h", g("h")), ("tau", tau), ("bt", g("beta1", "bt1")), ("c", g("c")),
+                           ("O", g("order", "accuracy", "h_order"))):
+                if v:
+                    parts.append(key + tok(v))
+            return "_".join(parts) + ".npz"
+
+        def _args(self, over=None):
             args = []
             for a, get in self.rows:
-                val = get()
+                val = (over or {}).get(a["dest"], get()) if a["kind"] == "value" else get()
                 if a["kind"] == "flag_true":
                     if val:
                         args.append(a["opts"][0])
@@ -291,38 +453,87 @@ def main_gui():
                     args += [a["opts"][0], val]
             return args
 
+        @staticmethod
+        def _line(path, args):
+            q = lambda s: f'"{s}"' if (" " in s or not s) else s
+            return ("py -3.14 " + " ".join(c for c in command(path) if c != "-u") + " " +
+                    " ".join(q(s) for s in args)).strip()
+
         def _show_cmd(self):
             if not self.path:
                 return
-            q = lambda s: f'"{s}"' if (" " in s or not s) else s
-            line = "py -3.14 " + " ".join(c for c in command(self.path) if c != "-u") + " " + \
-                " ".join(q(s) for s in self._args())
+            try:
+                runs = self._runs()
+            except ValueError:
+                runs = [(self._args(), "")]
+            line = self._line(self.path, runs[0][0]) + (f"     (run 1 of {len(runs)})" if len(runs) > 1 else "")
             self.cmd.delete(0, tk.END)
-            self.cmd.insert(0, line.strip())
+            self.cmd.insert(0, line)
 
         # --- running ----------------------------------------------------------------------------
         def _run(self):
-            if self.proc or not self.path:
+            if self.busy or not self.path:
                 return
-            args = self._args()
-            folder = os.path.dirname(self.path)
-            self.out.insert(tk.END, f"\n[{os.path.relpath(folder, HERE)}] $ {self.cmd.get()}\n")
-            self.out.see(tk.END)
-            env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
-            self.proc = subprocess.Popen([sys.executable] + command(self.path) + args, cwd=folder,
-                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                         encoding="utf-8", errors="replace", env=env,
-                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            threading.Thread(target=self._reader, args=(self.proc,), daemon=True).start()
+            try:
+                lists, runs = self._lists(), self._runs()
+            except ValueError as e:
+                self.out.insert(tk.END, f"\n[not started: the values of a list (h, beta1, c) and the tau of an "
+                                        f"h list must be numbers, h positive ({e})]\n")
+                self.out.see(tk.END)
+                return
+            if len(lists) == 3 or len(runs) > ASK_ABOVE:
+                sizes = " x ".join(f"{len(vals)} {name}" for name, _, vals in lists)
+                if not messagebox.askyesno(TITLE, f"{len(runs)} runs ({sizes}), one after another.\n\nContinue?"):
+                    self.out.insert(tk.END, f"\n[not started: {len(runs)} runs ({sizes}) declined]\n")
+                    self.out.see(tk.END)
+                    return
+            self.busy = True
+            self.cancel.clear()
+            threading.Thread(target=self._worker, args=(self.path, runs, len(runs) > 1 and self.checkable),
+                             daemon=True).start()
             self.run_btn.config(state=tk.DISABLED)
             self.stop_btn.config(state=tk.NORMAL)
             self.status.config(text=f"running {os.path.basename(self.path)} ...")
 
-        def _reader(self, proc):
-            for line in proc.stdout:
-                self.q.put(line)
-            proc.wait()
-            self.q.put(("done", proc.returncode))
+        def _spawn(self, path, args):
+            env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+            self.proc = subprocess.Popen([sys.executable] + command(path) + args, cwd=os.path.dirname(path),
+                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                         encoding="utf-8", errors="replace", env=env,
+                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return self.proc
+
+        def _worker(self, path, runs, check):
+            """Background thread: the stability check of all the runs, then the runs one after another."""
+            put, n, rc = self.q.put, len(runs), 0
+            where = os.path.relpath(os.path.dirname(path), HERE)
+            if check:
+                put(f"\n[checking the stability condition of the {n} runs]\n")
+                bad = 0
+                for i, (args, label) in enumerate(runs):
+                    if self.cancel.is_set():
+                        break
+                    p = self._spawn(path, args + ["--check-stability"])
+                    put(f"run {i + 1}: {label}\n" + p.communicate()[0])
+                    bad += p.returncode != 0
+                if bad and not self.cancel.is_set():
+                    put(f"[not started: {bad} of the {n} runs do not meet the stability condition]\n")
+                    self.proc = None
+                    put(("done", 3))
+                    return
+            for i, (args, _) in enumerate(runs):
+                if self.cancel.is_set():
+                    break
+                put(f"\n[{where}] " + (f"run {i + 1} of {n} " if n > 1 else "") + f"$ {self._line(path, args)}\n")
+                p = self._spawn(path, args)
+                for line in p.stdout:
+                    put(line)
+                rc = p.wait()
+                if rc and i + 1 < n and not self.cancel.is_set():
+                    put(f"[exit code {rc}: the remaining {n - i - 1} runs are not started]\n")
+                    break
+            self.proc = None
+            put(("done", rc))
 
         def _poll(self):
             try:
@@ -331,7 +542,7 @@ def main_gui():
                     if isinstance(item, tuple):
                         self.out.insert(tk.END, f"[finished, exit code {item[1]}]\n")
                         self.status.config(text="done" if item[1] == 0 else f"exit code {item[1]}")
-                        self.proc = None
+                        self.busy = False
                         self.run_btn.config(state=tk.NORMAL)
                         self.stop_btn.config(state=tk.DISABLED)
                     else:
@@ -342,8 +553,11 @@ def main_gui():
             self.after(100, self._poll)
 
         def _stop(self):
-            if self.proc:
-                self.proc.kill()
+            if self.busy:
+                self.cancel.set()                      # no further run of a sequence
+                p = self.proc
+                if p and p.poll() is None:
+                    p.kill()
                 self.out.insert(tk.END, "[stopped]\n")
 
     App().mainloop()

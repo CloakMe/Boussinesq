@@ -23,6 +23,18 @@ from base import ThreeLevelSolver2D
 from utils import Laplace2D, picard
 
 
+def energy_save_tau_max(h, beta=1.0, m=1.0):
+    """Largest stable tau of the scheme (linear analysis). D v - D^2 v is taken at the middle layer
+    (explicit), (beta - 1) D v as the mean of the outer layers; a mode with eigenvalue lam of -D obeys
+        (1 + b)(v+ + v-) = (2 - a) v,   a = tau^2 lam/m,   b = tau^2 (beta - 1) lam / (2 m (1 + lam)),
+    bounded for a - 2 b <= 4:  tau^2 lam (lam + 2 - beta) / (m (1 + lam)) <= 4. With the largest
+    lam = 8/h^2 this is about tau <= h sqrt(m/2)."""
+    lam = 8.0 / h**2
+    if lam + 2.0 - beta <= 0.0:
+        return np.inf
+    return 2.0 * np.sqrt(m * (1.0 + lam) / (lam * (lam + 2.0 - beta)))
+
+
 class EnergySaveZeroBndSolver(ThreeLevelSolver2D):
     name = "EnergySave"
 

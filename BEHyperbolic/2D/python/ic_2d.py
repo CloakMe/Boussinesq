@@ -3,7 +3,9 @@
 best_fit            port of u_ex2d_mat_vc.m + dudt2d_mat3_vc_v2.m (WaveFactory2 / BestFitIC.m, vc = 1):
                     Christov's best-fit formula for the 2D soliton that moves along y with phase speed c,
                     and its time derivative. An approximation, not an exact solution. The two expressions
-                    are a mechanical translation of the MATLAB ones (.^ -> **, .* -> *, ./ -> /).
+                    are a mechanical translation of the MATLAB ones (.^ -> **, .* -> *, ./ -> /), plus
+                    the missing part of the cos(2 theta) term (`angular_correction`; angular_fix=False
+                    gives the MATLAB formula as it is).
 load_elliptic_mat   port of WaveFactory1: the soliton computed by the elliptic solver
                     (BEEliptic/Boussinesq2D), read from its saved workspace; u_t = -c du/dy.
 
@@ -19,8 +21,33 @@ def mesh(x, y):
     return np.meshgrid(x, y, indexing="ij")
 
 
-def u_best_fit(X, Y, c, beta1):
-    """u_ex2d_mat_vc.m (beta2 = alpha = 1 in the formula)."""
+# The cos(2 theta) term of the MATLAB formula is c^2 [(1 - beta1) H + beta1 H] with the same H twice,
+# so it does not depend on beta1. With R^2 = beta1 (x^2 + y^2) the c^2 correction W of the soliton obeys
+#     Delta[W - Delta W - 2 F W] = (1 - beta1) F_yy + beta1 (I - Delta) F_yy,     F'' + F'/R - F + F^2 = 0,
+# and the cos(2 theta) parts H_a, H_b of the two right-hand sides differ. The H of the formula is H_b
+# (to 0.11); D = H_b - H_a is the decaying solution of
+#     D'' + D'/R - 4 D/R^2 - D + 2 F D = -(F'' - F'/R)/2
+# (max 0.378 at R = 1.71). The missing term is c^2 (beta1 - 1) D(R) cos(2 theta); D is fitted to 5e-4 by
+#     D = R^2 E(R),   E = a (1 + b R^2) / cosh(R) / (1 + c R^2)^q.
+_DA, _DB, _DC, _DQ = 0.41129, 0.52425, 0.23511, 1.98240
+
+
+def angular_correction(x, y, c, beta1):
+    """(T, dT/dy) for T = c^2 (beta1 - 1) D(R) cos(2 theta) = c^2 (beta1 - 1) E(R) (x^2 - y^2), in the
+    scaled coordinates x, y of the formula (R^2 = x^2 + y^2). Zero for beta1 = 1."""
+    R2 = x ** 2 + y ** 2
+    R = np.sqrt(R2)
+    E = _DA * (1.0 + _DB * R2) / np.cosh(R) / (1.0 + _DC * R2) ** _DQ
+    th = np.ones_like(R)                                    # tanh(R)/R, 1 at R = 0
+    np.divide(np.tanh(R), R, out=th, where=R > 0)
+    dE_R = E * (2.0 * _DB / (1.0 + _DB * R2) - th - 2.0 * _DC * _DQ / (1.0 + _DC * R2))     # E'(R)/R
+    k = c ** 2 * (beta1 - 1.0)
+    return k * E * (x ** 2 - y ** 2), k * y * (dE_R * (x ** 2 - y ** 2) - 2.0 * E)
+
+
+def u_best_fit(X, Y, c, beta1, angular_fix=True):
+    """u_ex2d_mat_vc.m (beta2 = alpha = 1 in the formula), plus `angular_correction` unless
+    angular_fix=False."""
     x = X * np.sqrt(beta1)
     y = Y * np.sqrt(beta1)
     mv = (0.24e1 * (0.1e1 + 0.24e0 * x ** 2 + 0.24e0 * y ** 2) / np.cosh(np.sqrt(x ** 2 + y ** 2)) * (0.1e1 + 0.95e-1 * x **
@@ -37,11 +64,14 @@ def u_best_fit(X, Y, c, beta1):
         ** 2 + y ** 2) - 0.769199e2 * x ** 2 - 0.769199e2 * y ** 2 + 0.554646e2 * (x ** 2 + y ** 2) ** (0.3e1 /
         0.2e1) - 0.129335e2 * (x ** 2 + y ** 2) ** 2 + 0.10351e1 * (x ** 2 + y ** 2) ** (0.5e1 / 0.2e1) + 0.628801e0
         * (x ** 2 + y ** 2) ** 3 - 0.573272e-2 * (x ** 2 + y ** 2) ** 4)) * (x**2 - y**2)/(x**2 + y**2 + 0.1e-8))
+    if angular_fix:
+        mv = mv + angular_correction(x, y, c, beta1)[0]
     return mv
 
 
-def dudt_best_fit(X, Y, c, beta1, beta2=1.0):
-    """dudt2d_mat3_vc_v2.m. NaN at the origin (0/0), as in MATLAB; `best_fit` sets it to 0 there."""
+def dudt_best_fit(X, Y, c, beta1, beta2=1.0, angular_fix=True):
+    """dudt2d_mat3_vc_v2.m, plus the derivative of `angular_correction` unless angular_fix=False.
+    NaN at the origin (0/0), as in MATLAB; `best_fit` sets it to 0 there."""
     x = X * np.sqrt(beta1)
     y = Y * np.sqrt(beta1)
     R2 = x**2 + y**2
@@ -93,18 +123,21 @@ def dudt_best_fit(X, Y, c, beta1, beta2=1.0):
             - 0.290619e-1 * R2 ** 3) / (0.1e1 + 0.779734e2 * R - o4R2 + 0.554646e2 * R2 ** (0.3e1 / 0.2e1) - 0.129335e2
             * R2 ** 2 + 0.10351e1 * R2 ** (0.5e1 / 0.2e1) + 0.628801e0 * R2 ** 3 - 0.573272e-2 * R2 ** 4)) * (X_Y) / R2
             ** 2 * y)
+    if angular_fix:                         # cg0 is -c du/dy in the scaled coordinates
+        cg0 = cg0 - c * angular_correction(x, y, c, beta1)[1]
     return (beta1 / np.sqrt(beta2)) * cg0
 
 
-def best_fit(x, y, c, beta1, beta2=1.0):
+def best_fit(x, y, c, beta1, beta2=1.0, angular_fix=True):
     """(u, u_t) at t = 0 on the grid x, y: WaveFactory2 with vc = 1. u_t = 0 for c = 0; the node at
-    the origin (0/0 in the formula) gets u_t = 0, as in WaveFactory2."""
+    the origin (0/0 in the formula) gets u_t = 0, as in WaveFactory2. angular_fix=False: the MATLAB
+    formula without `angular_correction`."""
     X, Y = mesh(x, y)
     with np.errstate(over="ignore"):
-        u = u_best_fit(X, Y, c, beta1)
+        u = u_best_fit(X, Y, c, beta1, angular_fix)
     if c == 0:
         return u, np.zeros_like(u)
-    ut = dudt_best_fit(X, Y, c, beta1, beta2)
+    ut = dudt_best_fit(X, Y, c, beta1, beta2, angular_fix)
     ut[~np.isfinite(ut)] = 0.0
     return u, ut
 

@@ -29,7 +29,22 @@ import warnings
 import numpy as np
 
 from base import TaylorSolver2D
-from utils import Laplace2D, integral
+from utils import Laplace2D, fin_diff_matrix_zero_bnd, integral
+
+GROWTH_LIMIT = 1e3      # accepted growth of the fastest grid mode over the whole run
+
+
+def taylor_stability(nx, ny, h, tau, t_end, beta, m, order):
+    """The linear analysis of the module docstring without building the solver: (z, rho, growth) with
+    z = tau omega of the fastest grid mode, rho the spectral radius of one Taylor step for it and
+    growth = log(rho) * steps, the logarithm of its growth over the run. The condition the solver
+    warns about is growth <= log(GROWTH_LIMIT) (rho <= 1 gives growth <= 0)."""
+    lx = np.linalg.eigvals(fin_diff_matrix_zero_bnd(nx, order))
+    ly = lx if ny == nx else np.linalg.eigvals(fin_diff_matrix_zero_bnd(ny, order))
+    lam = float(np.abs(lx[:, None] + ly[None, :]).max()) / h**2
+    z = tau * np.sqrt((beta * lam + lam**2) / (m * (1.0 + lam)))
+    rho = step_amplification(z, order)
+    return z, rho, int(round(t_end / tau)) * np.log(rho)
 
 
 def step_amplification(z, order):
@@ -51,7 +66,7 @@ class TaylorZeroBndSolver(TaylorSolver2D):
         z, rho = self.stability()
         steps = int(round(self.t_end / self.tau))
         growth = steps * np.log(rho)
-        if growth > np.log(1e3):
+        if growth > np.log(GROWTH_LIMIT):
             warnings.warn(f"Taylor order {order} is explicit: with tau = {self.tau:g}, h = {self.h:g} the fastest "
                           f"grid mode (tau omega = {z:.2f}) grows by {rho:.4f} per step, by 1e{growth / np.log(10):.0f} "
                           f"over {steps} steps; the solution may diverge. Use a smaller tau"

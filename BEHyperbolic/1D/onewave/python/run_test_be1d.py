@@ -42,14 +42,43 @@ import argparse
 import numpy as np
 
 from conservative_v3 import conservative_v3
-from taylor_v2 import taylor_v2
-from taylor_v3 import taylor_v3
+from taylor_v2 import taylor_v2, taylor_v2_tau_max
+from taylor_v3 import taylor_v3, taylor_v3_tau_max
 from vesi import vesi
 from ic_2waves import default_parameters, single_wave, single_wave_good, two_waves, two_waves_bpe
 from ic_newton import NewtonTwoWave
 
 # which IC formula solves the equation of which scheme
 FULL_BPE = ("Taylor v2", "conservative v3")
+
+
+def three_level_tau_max(h, sigma, full_bpe):
+    """Largest stable tau of the sigma-weighted three-level schemes (linear analysis, the condition
+    that keeps their discrete energy positive): no limit for sigma >= 1/4; below it
+    tau^2 (1/4 - sigma) w <= 1 with w = lam (conservative scheme, full BPE) or lam (1 + lam) (Vesi,
+    no u_xxtt), lam = 4/h^2 the largest eigenvalue of the 3-point -D."""
+    if sigma >= 0.25:
+        return np.inf
+    lam = 4.0 / h**2
+    return 1.0 / np.sqrt((0.25 - sigma) * (lam if full_bpe else lam * (1.0 + lam)))
+
+
+def check_stability(args):
+    """Print, for every chosen scheme, whether (h, tau) meets its stability condition. True if all do."""
+    h, tau, beta = args.h, args.tau, args.beta1 / args.beta2
+    limits = {}
+    if "taylor" in args.scheme:
+        limits["Taylor v2"] = taylor_v2_tau_max(h, beta)
+    if "conservative" in args.scheme:
+        limits["conservative v3"] = three_level_tau_max(h, args.sigma, True)
+    if "vesi" in args.scheme:
+        limits["Vesi"] = three_level_tau_max(h, args.sigma, False)
+    if "taylor3" in args.scheme:
+        limits["Taylor v3"] = taylor_v3_tau_max(h, beta, args.h_order, args.tau_order)
+    for name, tau_max in limits.items():
+        limit = "no limit on tau" if np.isinf(tau_max) else f"needs tau <= {tau_max:.4g}"
+        print(f"stability, h = {h:g}, tau = {tau:g}: {name} {'ok' if tau <= tau_max else 'NOT STABLE'} ({limit})")
+    return all(tau <= tau_max for tau_max in limits.values())
 
 
 def main():
@@ -89,6 +118,9 @@ def main():
                          "(default max(1, floor(1/(200 tau))))")
     ap.add_argument("--save", default="", help="save x, t, v, mass (and energy) to this .npz file")
     ap.add_argument("--no-plot", action="store_true")
+    ap.add_argument("--check-stability", action="store_true",
+                    help="only report whether h, tau meet the stability condition of the chosen schemes "
+                         "(exit code 3 if not); nothing is solved")
     args = ap.parse_args()
 
     P = default_parameters()
@@ -97,6 +129,9 @@ def main():
         if not args.newton_file:
             ap.error("--ic newton needs --newton-file FILE")
         newton = exact = NewtonTwoWave(args.newton_file, args.t0)
+        if args.check_stability:            # beta comes from the file
+            args.beta1, args.beta2 = newton.beta1, newton.beta2
+            raise SystemExit(0 if check_stability(args) else 3)
         ic_name = "Newton two-wave solution"
         print(newton.describe())
         # the equation is fixed by the file
@@ -126,6 +161,8 @@ def main():
         c = 0.8 if args.c is None else args.c
         exact = lambda xx, t: single_wave_good(xx + args.shift, t, c, args.alpha, args.beta1, args.beta2)
         ic_name = "single soliton without u_xxtt"
+    if args.check_stability:
+        raise SystemExit(0 if check_stability(args) else 3)
     if args.start_x is None:
         args.start_x = -60.0
     if args.end_x is None:

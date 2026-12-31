@@ -100,6 +100,23 @@ systems in y. The eigenvalues of the one-sided matrices of order 4 and 6 are rea
   without beta at u_tt. In the present equation the wave has speed c, so the driver divides the formula by
   sqrt(beta). `WaveFactory('BestFitIC')` passes it unchanged to the present engines; `--raw-ut` does the
   same, and then the solution blows up at t = 4 (all schemes; the wave is started sqrt(beta) times too fast).
+  **The cos(2 theta) term.** In scaled coordinates (R^2 = beta1 (x^2 + y^2)) the c^2 correction W of the
+  soliton obeys Delta[W - Delta W - 2 F W] = (1 - beta1) F_yy + beta1 (I - Delta) F_yy, so its radial and
+  its cos(2 theta) part are both (1 - beta1) (.)_a + beta1 (.)_b. `u_ex2d_mat_vc.m` has two functions in
+  the radial part but the same H twice in the angular one, which then does not depend on beta1. Solving the
+  radial equations: the H of the formula is H_b (to 0.11), and D = H_b - H_a (maximum 0.378 at R = 1.71,
+  decaying like exp(-R)) is missing. `ic_2d.angular_correction` adds c^2 (beta1 - 1) D(R) cos(2 theta), with
+  D = R^2 a (1 + b R^2) / cosh(R) / (1 + c R^2)^q fitted to 5e-4, and its derivative to u_t. Nothing changes
+  for beta1 = 1. max|formula - Newton soliton| for beta = 3 (h = 0.2, order 4), MATLAB formula -> corrected:
+  0.044 -> 0.040 (c = 0.1), 0.086 -> 0.037 (c = 0.3), 0.30 -> 0.18 (c = 0.45); what is left at c = 0.45 is
+  the c^4 term (beta c^2 = 0.61). `--raw-u` (`angular_fix=False`) gives the MATLAB formula as it is; the
+  `.m` files are not changed.
+  **The two formulas lie on opposite sides of the soliton.** The soliton of beta = 3, c = 0.45 is unstable:
+  a perturbation of one sign disperses it, of the other sign makes it blow up. With the defaults the MATLAB
+  formula decays (max|u| 2.157 -> 1.49 at t = 10) and the corrected one blows up at t = 6.45 (Taylor order 4,
+  the same for h = 0.2 and 0.1 and tau = 0.1 and 0.05; the conservative scheme stops at t = 5.8). Soliton
+  + s (formula - soliton), s = +-0.25: MATLAB formula decays for s > 0 and grows for s < 0 (7.3 at t = 12),
+  the corrected one blows up for s > 0 (t = 10.8) and decays for s < 0.
 - `newton`: the steady soliton computed by `soliton_newton.py` on the same grid, with differences of the
   order of the scheme; u_t = -c dU/dy. See the next section.
 - `mat`: workspace of the elliptic solver (`bigU`, `x`, `y`, `h`, `c`, `al`, `bt1`, `bt2`, `derivative`);
@@ -107,6 +124,14 @@ systems in y. The eigenvalues of the one-sided matrices of order 4 and 6 are rea
   `BEEliptic/Boussinesq2D/who_10_bt3_c045_h04_ord8.mat` (51 x 51, h = 0.4, order 8: needs `--order`).
   Not ported from `WaveFactory`: the two-wave options (`twoWaves`, `CloneWave`) and mu, theta, which only the
   engines with the asymptotic boundary use.
+- `--two-waves SHIFT` (bestfit, newton; in place of `twoWaves`): the sum of two equal solitons at y = -+SHIFT
+  moving towards each other, u = S(y + SHIFT) + S(y - SHIFT), u_t = S_t(y + SHIFT) - S_t(y - SHIFT), cut from
+  one soliton computed on a y grid longer by SHIFT at each end; head-on collision at y = 0 at t = SHIFT / c.
+  Measured (newton, c = 0.45, beta = 3, SHIFT = 6, x_end = 12, y_end = 16, h = 0.25, order 4): peaks 2.088 at
+  y = -+6 at t = 0, one peak 6.51 at y = 0 at t = 13.25 (predicted collision 13.33). After the collision the
+  Taylor run blows up (t = 14.9; 14.4 at h = 0.125, also with tau = h/4), while the conservative scheme at
+  h = 0.25 reaches t = 26 with max|u| decayed to 0.45. A single soliton on the same grid also decays (2.07 ->
+  0.56 by t = 26), so a long approach (large SHIFT, or c = 0.55 with SHIFT = 8) leaves nothing to collide.
 
 ## The single soliton by Newton's method (`soliton_newton.py`, `run_soliton.py`)
 u = U(x, y - c t) turns the equation into
@@ -129,7 +154,8 @@ a system for U and P, by simple iteration; here it is one Newton iteration with 
 
 Measured (beta = 3, c = 0.45, alpha = -1, order 4):
 - U(0, 0) = 2.16637, 2.08213, 2.07705 for h = 0.4, 0.2, 0.1 (L = 16): difference ratio 16.6, fourth order;
-  the limit is about 2.0767. The best-fit formula has 2.157 and differs from the soliton by up to 0.30.
+  the limit is about 2.0767. The best-fit formula has 2.157 and differs from the soliton by up to 0.18
+  (0.30 without the angular correction).
 - Box size (h = 0.2, differences on [0, 12]^2 from L = 48): 1.4e-5, 2.4e-6, 6.2e-7 for L = 16, 24, 32 with
   the asymptotic boundary; 7.0e-4, 1.9e-4, 7.8e-5 with the zero boundary.
 - mu = 0.20442, 0.20422, 0.20415, 0.20410 for L = 16, 24, 32, 48. The MATLAB workspace
@@ -137,7 +163,7 @@ Measured (beta = 3, c = 0.45, alpha = -1, order 4):
   is 0.022 from the Newton soliton of h = 0.2; with h = 0.4 Newton gives the peak 2.166 (order 4) and 2.128
   (order 6), so that difference is the coarse grid of the file.
 - **Time stepping** (Taylor order 4, tau = h/2, box [-24, 24]^2): max|u(t) - U(y - c t)| at t = 4 is 1.4e-2
-  for h = 0.2 and 8.8e-4 for h = 0.1 (ratio 16); with the best-fit formula 0.58 for both. At t = 8:
+  for h = 0.2 and 8.8e-4 for h = 0.1 (ratio 16); with the best-fit formula (MATLAB, `--raw-u`) 0.58 for both. At t = 8:
   9.5e-2 and 6.1e-3, seven times the value at t = 4. I did not check whether this growth is the
   instability of the soliton or the zero boundary of the time-stepping schemes.
 - Other speeds (h = 0.2): peak 2.394, 2.344, 2.275, 1.979, 1.870 and mu 0, 0.062, 0.126, 0.197, 0.134 for
@@ -251,7 +277,8 @@ ghost rule; within t <= 5 on L = 12 this was not visible. Only two equal waves, 
 - Taylor in tau: difference ratios 4, 16, 64 for orders 2, 4, 6.
 - Conservative scheme: energy constant to 1e-13 (relative); it agrees with Taylor order 2 (same Delta_h)
   with ratio 4 in tau.
-- Defaults (best fit, 601 x 541, h = 0.1, tau = 0.05, t = 10): max|u| goes from 2.157 to 1.589 (Taylor
+- Defaults with `--raw-u` (MATLAB best fit, 601 x 541, h = 0.1, tau = 0.05, t = 10; the corrected formula
+  blows up at t = 6.45, see above): max|u| goes from 2.157 to 1.589 (Taylor
   order 2), 1.551 (conservative), 1.489 (Taylor order 4 and 6); the two order-2 schemes differ by 0.098.
   Conservative energy 21.8674545, change 4e-13; Taylor energy changes by 2e-3 (relative). Run time 28 s,
   56 s (conservative, 6 Picard iterations per step), 48 s, 71 s.

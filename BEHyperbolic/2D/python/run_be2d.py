@@ -16,6 +16,10 @@ Initial condition (--ic):
           u_t: the formula of dudt2d_mat3_vc_v2.m is -c sqrt(beta) du/dy, the velocity for the equation
           without beta at u_tt. For the present equation the wave moves with speed c, so the formula is
           divided by sqrt(beta) (--raw-ut: use it as it is, as WaveFactory2 does).
+          The cos(2 theta) term of the MATLAB formula does not depend on beta; its missing part
+          c^2 (beta1 - 1) D(R) cos(2 theta) is added (ic_2d.angular_correction; nothing for beta1 = 1).
+          --raw-u: the MATLAB formula as it is. For the defaults the two start on opposite sides of
+          the unstable soliton: the MATLAB formula decays, the corrected one blows up at t = 6.45.
   newton  the steady soliton u = U(x, y - c t) of this equation, found by Newton's method on the same
           grid and with differences of the same order (soliton_newton.py; --x-end, --y-end, --h, --c,
           --alpha, --beta1, --beta2 as for bestfit). u_t = -c dU/dy. It keeps its shape; the best fit
@@ -26,6 +30,14 @@ Initial condition (--ic):
           --bnd-cut removes a strip at the boundary.
 tau defaults to h/2 and t_end to 10, as in BEEliptHyperbConnector.m.
 
+Two waves (--two-waves SHIFT; bestfit, newton): the sum of two equal solitons on the y axis, one at
+y = -SHIFT moving up and one at y = +SHIFT moving down, each with speed c (c sqrt(beta) with
+--old-equation), so they collide head-on at y = 0 at t = SHIFT / speed. SHIFT is rounded to a multiple of
+h. The sum is a solution only while the waves are apart (their tails overlap by the size of u at the
+distance 2 SHIFT), so take SHIFT large enough, --y-end larger than SHIFT by the room one wave needs, and
+--t-end beyond the collision:
+    python run_be2d.py --ic newton --order 4 --two-waves 6 --x-end 12 --y-end 16 --h 0.25 --t-end 14
+
 Output: max|u|, the energy and the mass at every step; with two schemes, their difference at t_end
 (CompareTaylorVsEnergySave.m). --save FILE.npz writes x, y, the final layers and these series
 (and the layers kept with --save-every).
@@ -34,13 +46,34 @@ import argparse
 
 import numpy as np
 
-from energy_save import energy_save_zero_bnd
+from energy_save import energy_save_tau_max, energy_save_zero_bnd
 from ic_2d import best_fit, load_elliptic_mat
 from soliton_newton import solve_soliton
-from taylor_zero_bnd import taylor_zero_bnd
+from taylor_zero_bnd import GROWTH_LIMIT, taylor_stability, taylor_zero_bnd
 from utils import grid
 
 KEYS = {"TaylorZeroBnd": "taylor", "EnergySave": "conservative"}
+
+
+def check_stability(schemes, nx, ny, h, tau, t_end, beta, m, order):
+    """Print, for every chosen scheme, whether (h, tau) meets its stability condition. True if all do.
+    Taylor: the condition the solver warns about, the fastest grid mode grows by at most GROWTH_LIMIT
+    over the run (taylor_zero_bnd.py); conservative: tau <= energy_save_tau_max."""
+    ok = True
+    head = f"stability, h = {h:g}, tau = {tau:g}:"
+    if "taylor" in schemes:
+        z, rho, growth = taylor_stability(nx, ny, h, tau, t_end, beta, m, order)
+        good = growth <= np.log(GROWTH_LIMIT)
+        ok &= good
+        what = "stable" if rho <= 1.0 + 1e-12 else (f"grows by {rho:.4f} per step, by 1e{growth / np.log(10):.1f} "
+                                                    f"up to t = {t_end:g}; the limit is {GROWTH_LIMIT:g}")
+        print(f"{head} Taylor order {order} {'ok' if good else 'NOT STABLE'} (tau omega = {z:.2f}: {what})")
+    if "conservative" in schemes:
+        tau_max = energy_save_tau_max(h, beta, m)
+        good = tau <= tau_max
+        ok &= good
+        print(f"{head} conservative {'ok' if good else 'NOT STABLE'} (needs tau <= {tau_max:.4g} = {tau_max / h:.3g} h)")
+    return ok
 
 
 def main():
@@ -57,6 +90,9 @@ def main():
     ap.add_argument("--beta1", type=float, default=3.0, help="bestfit, newton (mat: from the file)")
     ap.add_argument("--beta2", type=float, default=1.0, help="bestfit, newton (mat: from the file)")
     ap.add_argument("--c", type=float, default=0.45, help="bestfit, newton: phase speed (mat: from the file)")
+    ap.add_argument("--two-waves", type=float, default=0.0, metavar="SHIFT",
+                    help="bestfit, newton: two solitons at y = -+SHIFT moving towards each other "
+                         "(collision at t = SHIFT / speed); default 0: one soliton at the origin")
     ap.add_argument("--order", type=int, default=None, choices=(2, 4, 6),
                     help="Taylor: O(h^order + tau^order); default 2 (mat: the order of the file)")
     ap.add_argument("--old-equation", action="store_true",
@@ -64,12 +100,44 @@ def main():
     ap.add_argument("--raw-ut", action="store_true",
                     help="bestfit: u_t of dudt2d_mat3_vc_v2.m as it is (speed c sqrt(beta)), also for the "
                          "present equation")
+    ap.add_argument("--raw-u", action="store_true",
+                    help="bestfit: the formula of u_ex2d_mat_vc.m and dudt2d_mat3_vc_v2.m as it is, without "
+                         "the beta-dependent part of the cos(2 theta) term")
     ap.add_argument("--bnd-cut", type=float, default=0.0, help="mat: width of the strip removed at the boundary")
     ap.add_argument("--save-every", type=float, default=0.0, metavar="DT",
                     help="keep the layers at t = DT, 2 DT, ... (for --save); default: only the last one")
     ap.add_argument("--save", default="", help="save the results to this .npz file")
     ap.add_argument("--no-plot", action="store_true")
+    ap.add_argument("--check-stability", action="store_true",
+                    help="only report whether h, tau meet the stability condition of the chosen schemes "
+                         "(exit code 3 if not); nothing is solved")
     args = ap.parse_args()
+
+    def check(nx, ny, h, beta, order):
+        """--check-stability: report and stop, before the initial condition and the solvers."""
+        if args.check_stability:
+            ok = check_stability(args.scheme, nx, ny, h, args.tau if args.tau is not None else h / 2,
+                                 args.t_end, beta, 1.0 if args.old_equation else beta, order)
+            raise SystemExit(0 if ok else 3)
+
+    def nodes(end):
+        return int(round(2 * end / args.h)) + 1
+
+    # two waves: the soliton is computed on a y grid longer by k nodes at each end and cut twice
+    k = int(round(args.two_waves / args.h)) if args.two_waves else 0
+    if k < 0 or k * args.h >= args.y_end:
+        ap.error(f"--two-waves {args.two_waves:g}: SHIFT must be between 0 and y_end = {args.y_end:g}")
+    if k and args.ic == "mat":
+        ap.error("--two-waves works with --ic bestfit and --ic newton (the grid of a mat file is fixed)")
+    y_ext = args.y_end + k * args.h
+
+    def two_waves(y, S, St):
+        """One wave (k = 0), or S(x, y + k h) + S(x, y - k h) with u_t = St(x, y + k h) - St(x, y - k h)."""
+        if not k:
+            return y, S, St
+        ny = y.size - 2 * k
+        up, down = slice(2 * k, 2 * k + ny), slice(0, ny)
+        return y[k:k + ny], S[:, up] + S[:, down], St[:, up] - St[:, down]
 
     if args.ic == "mat":
         if not args.mat_file:
@@ -80,31 +148,40 @@ def main():
             ap.error(f"{e}; use --order")
         x, y, h, u0, ut0 = ic["x"], ic["y"], ic["h"], ic["u"], ic["ut"]
         alpha, beta1, beta2, c, order = ic["alpha"], ic["beta1"], ic["beta2"], ic["c"], ic["order"]
-        if args.old_equation:               # there the wave moves with speed c sqrt(beta)
+        check(x.size, y.size, h, beta1 / beta2, order)
+        if args.old_equation:              # there the wave moves with speed c sqrt(beta)
             ut0 = ut0 * np.sqrt(beta1 / beta2)
         ic_name = f"elliptic solution {args.mat_file} (order {ic['file_order']} in the file)"
     elif args.ic == "newton":
         h, alpha, beta1, beta2, c = args.h, args.alpha, args.beta1, args.beta2, args.c
         order = args.order or 2
-        sol, res = solve_soliton(args.x_end, args.y_end, h, c, alpha, beta1, beta2, order, verbose=False)
+        check(nodes(args.x_end), nodes(args.y_end), h, beta1 / beta2, order)
+        sol, res = solve_soliton(args.x_end, y_ext, h, c, alpha, beta1, beta2, order, verbose=False)
         if not res.converged:
             ap.error(f"no soliton: {res.message}")
         x, y, u0, ut0 = sol.initial_condition(res)
         if args.old_equation:               # there the wave moves with speed c sqrt(beta)
             ut0 = ut0 * np.sqrt(beta1 / beta2)
+        y, u0, ut0 = two_waves(y, u0, ut0)
         ic_name = f"Newton soliton ({res.iterations} iterations, mu = {res.mu:.6f})"
     else:
         h, alpha, beta1, beta2, c = args.h, args.alpha, args.beta1, args.beta2, args.c
         order = args.order or 2
-        x, y = grid(-args.x_end, args.x_end, h), grid(-args.y_end, args.y_end, h)
-        u0, ut0 = best_fit(x, y, c, beta1, beta2)
+        check(nodes(args.x_end), nodes(args.y_end), h, beta1 / beta2, order)
+        x, y = grid(-args.x_end, args.x_end, h), grid(-y_ext, y_ext, h)
+        u0, ut0 = best_fit(x, y, c, beta1, beta2, angular_fix=not args.raw_u)
         if not (args.old_equation or args.raw_ut):
             ut0 = ut0 / np.sqrt(beta1 / beta2)
-        ic_name = "best-fit formula"
+        y, u0, ut0 = two_waves(y, u0, ut0)
+        ic_name = "best-fit formula" + (" (MATLAB, no angular correction)" if args.raw_u else "")
     tau = args.tau if args.tau is not None else h / 2
     estep = max(int(round(args.save_every / tau)), 1) if args.save_every > 0 else 0
 
     print(f"IC: {ic_name}")
+    if k:
+        speed = c * np.sqrt(beta1 / beta2) if args.old_equation or (args.ic == "bestfit" and args.raw_ut) else c
+        print(f"two waves at y = -+{k * h:g} moving towards each other with speed {speed:g}: "
+              f"collision at t = {k * h / speed:g}")
     print(f"x in [{x[0]:g}, {x[-1]:g}], y in [{y[0]:g}, {y[-1]:g}], {x.size} x {y.size} nodes, h = {h:g}, "
           f"tau = {tau:g}, t_end = {args.t_end:g}")
     print(f"alpha = {alpha:g}, beta1 = {beta1:g}, beta2 = {beta2:g}, c = {c:g}, "
@@ -134,7 +211,8 @@ def main():
             print(f"||v_EnSave||_Inf            = {np.abs(b.u_end).max():.6f}")
 
     if args.save:
-        out = dict(x=x, y=y, h=h, tau=tau, alpha=alpha, beta1=beta1, beta2=beta2, c=c, u_t0=u0, dudt_t0=ut0)
+        out = dict(x=x, y=y, h=h, tau=tau, alpha=alpha, beta1=beta1, beta2=beta2, c=c, u_t0=u0, dudt_t0=ut0,
+                   two_waves=k * h)
         for name, r in results.items():
             key = KEYS[name]
             out.update({f"{key}_t": r.t, f"{key}_max_v": r.max_v, f"{key}_energy": r.energy,

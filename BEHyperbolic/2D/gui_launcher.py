@@ -4,7 +4,10 @@
 
 The same window as ../1D/gui_launcher.py, whose code it uses: the form is built from the script's own
 argparse definition, the script runs as a separate process in its folder, its output streams into the
-window and its plot windows open as usual. See the docstring there.
+window and its plot windows open as usual. So are the sequences of runs: several values in --h, --beta1,
+--c run the script once for every combination, with tau halved from one h to the next, after every
+run has passed the stability check of the schemes (run_be2d.py --check-stability); three lists or
+more than 12 runs are confirmed first. See the docstring there.
 """
 import os
 import sys

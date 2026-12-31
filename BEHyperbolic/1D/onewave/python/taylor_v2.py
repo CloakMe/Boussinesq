@@ -15,6 +15,16 @@ from base import TaylorSolver
 from utils import delta2, delta4, factorize
 
 
+def taylor_v2_tau_max(h, beta=1.0):
+    """Largest stable tau of Taylor v2 (linear analysis). The fastest grid mode of
+    (I - D) u_tt = D(beta u - D u) has omega^2 = (beta lam + lam^2)/(1 + lam), lam = 16/(3 h^2) the
+    largest eigenvalue of the 5-point -D, i.e. omega is about 2.3/h; the Taylor step of order 4 is
+    stable for tau omega <= 2 sqrt(2): tau <= about 1.22 h."""
+    lam = 16.0 / 3.0 / h**2
+    omega = np.sqrt((max(beta, 0.0) * lam + lam * lam) / (1.0 + lam))
+    return 2.0 * np.sqrt(2.0) / omega
+
+
 class FullBPEDerivatives:
     """calc_der.m: u_tt ... u_ttttt of the full BPE from (u, u_t). Also used by the conservative
     scheme for its second time layer."""
